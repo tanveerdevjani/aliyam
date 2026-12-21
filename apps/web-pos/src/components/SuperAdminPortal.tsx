@@ -1,10 +1,12 @@
 import React, { useState } from "react";
 import { validateTenantSlug, type IndiaGstMode } from "@yam/domain-core";
 import { buildTaxProfileForConfig, hashPassword } from "../storage";
+import type { CloudSyncStatus } from "../cloudSync";
 import type { PlatformState, RestaurantWorkspace } from "../types";
 
 interface SuperAdminPortalProps {
   platform: PlatformState;
+  syncStatus?: CloudSyncStatus;
   onUpdatePlatform: (updater: (prev: PlatformState) => PlatformState) => void;
   onOpenRestaurant: (slug: string) => void;
   onResetAll: () => void;
@@ -12,6 +14,7 @@ interface SuperAdminPortalProps {
 
 export function SuperAdminPortal({
   platform,
+  syncStatus,
   onUpdatePlatform,
   onOpenRestaurant,
   onResetAll,
@@ -237,6 +240,11 @@ export function SuperAdminPortal({
             clients, create their restaurant URLs (<code>/pos/&lt;slug&gt;</code>), and issue their
             initial login credentials.
           </p>
+          {syncStatus === "OFFLINE_PENDING" && (
+            <div className="alert-error" style={{ marginBottom: 12 }}>
+              Cloud API is currently offline — changes will only save locally in this browser until the server is reachable.
+            </div>
+          )}
           {authError && <div className="alert-error">{authError}</div>}
           <form onSubmit={handleCreatePlatformAdmin} style={{ display: "grid", gap: 12 }}>
             <div className="field">
@@ -301,9 +309,24 @@ export function SuperAdminPortal({
       <header className="topbar">
         <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
           <span className="brand-pill">YAM SOLUTIONS • SUPER-ADMIN CONSOLE</span>
-          <span style={{ fontSize: 12, color: "var(--muted)" }}>/super-admin</span>
+          <span style={{ fontSize: 12, color: "var(--muted)" }}>/pos/superadmin</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
+          {syncStatus && syncStatus !== "OFFLINE_DESKTOP" && (
+            <span
+              className="badge"
+              style={{
+                background: syncStatus === "SYNCED" ? "#ecfdf5" : syncStatus === "OFFLINE_PENDING" ? "#fef3c7" : "#eff6ff",
+                color: syncStatus === "SYNCED" ? "#047857" : syncStatus === "OFFLINE_PENDING" ? "#b45309" : "#1d4ed8",
+              }}
+            >
+              {syncStatus === "SYNCED"
+                ? "Cloud Synced"
+                : syncStatus === "OFFLINE_PENDING"
+                  ? "Offline (Saved Locally)"
+                  : "Syncing..."}
+            </span>
+          )}
           <span className="badge badge-role">{platform.platformAdmin.fullName} (Super Admin)</span>
           <button className="btn btn-sm" onClick={() => setAuthenticated(false)}>
             Sign Out
