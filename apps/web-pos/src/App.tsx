@@ -153,11 +153,40 @@ export function App() {
   const [showRemoveTablesPanel, setShowRemoveTablesPanel] = useState(false);
 
   // Cloud SQLite Sync (active in web mode; desktop mode stays 100% local)
+  const PENDING_SYNC_KEY = "yam_pos_pending_sync_v1";
+  function loadPendingSync(): { admin: boolean; slugs: string[] } {
+    try {
+      const raw = window.localStorage.getItem(PENDING_SYNC_KEY);
+      if (!raw) return { admin: false, slugs: [] };
+      const parsed = JSON.parse(raw) as { admin?: boolean; slugs?: string[] };
+      return {
+        admin: Boolean(parsed.admin),
+        slugs: Array.isArray(parsed.slugs) ? parsed.slugs : [],
+      };
+    } catch {
+      return { admin: false, slugs: [] };
+    }
+  }
+  function savePendingSync() {
+    try {
+      window.localStorage.setItem(
+        PENDING_SYNC_KEY,
+        JSON.stringify({
+          admin: pendingAdminRef.current,
+          slugs: Array.from(pendingSlugsRef.current),
+        }),
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }
+
   const [syncStatus, setSyncStatus] = useState<CloudSyncStatus>(
     IS_DESKTOP ? "OFFLINE_DESKTOP" : "SYNCING",
   );
-  const pendingSlugsRef = useRef<Set<string>>(new Set());
-  const pendingAdminRef = useRef<boolean>(false);
+  const initialPending = useMemo(() => (IS_DESKTOP ? { admin: false, slugs: [] } : loadPendingSync()), []);
+  const pendingSlugsRef = useRef<Set<string>>(new Set(initialPending.slugs));
+  const pendingAdminRef = useRef<boolean>(initialPending.admin);
   const latestPlatformRef = useRef<PlatformState>(platform);
   latestPlatformRef.current = platform;
 
@@ -180,6 +209,7 @@ export function App() {
       else allOk = false;
     }
 
+    savePendingSync();
     setSyncStatus(allOk ? "SYNCED" : "OFFLINE_PENDING");
   }
 
@@ -263,6 +293,7 @@ export function App() {
             pendingSlugsRef.current.add(slug);
           }
         }
+        savePendingSync();
         void flushCloudQueue();
       }
       return next;
@@ -273,7 +304,7 @@ export function App() {
     if (IS_DESKTOP) {
       clearDesktopPinnedSlug();
     } else {
-      window.history.pushState({}, "", "/super-admin");
+      window.history.pushState({}, "", "/pos/superadmin");
     }
     setActiveSlug(null);
     setCurrentUser(null);
@@ -575,6 +606,7 @@ export function App() {
     return (
       <SuperAdminPortal
         platform={platform}
+        syncStatus={syncStatus}
         onUpdatePlatform={updatePlatform}
         onOpenRestaurant={(s) => navigateToRestaurant(s)}
         onResetAll={() => {
