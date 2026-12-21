@@ -1,0 +1,15 @@
+node_modules/
+dist/
+web-dist/
+.turbo/
+*.tsbuildinfo
+.env
+.env.local
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+coverage/
+target/
+gen/
+data/
+*.pospack.json
