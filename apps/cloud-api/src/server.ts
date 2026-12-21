@@ -248,12 +248,22 @@ export function buildApp(): FastifyInstance {
   return app;
 }
 
-if (import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}`) {
+const isDirectRun =
+  import.meta.url === `file://${process.argv[1]?.replace(/\\/g, "/")}` ||
+  process.env.pm_id !== undefined;
+
+if (!process.env.VITEST && isDirectRun) {
   const port = Number(process.env.PORT ?? 4000);
   const app = buildApp();
-  // Bind to loopback by default: Nginx is the only public entry point (proxies to 127.0.0.1:PORT)
+  // Bind to loopback by default: Caddy/Nginx is the only public entry point (proxies to 127.0.0.1:PORT)
   const host = process.env.HOST ?? "127.0.0.1";
-  app.listen({ port, host }).then(() => {
-    console.log(`YAM Cloud API listening on http://localhost:${port}`);
-  });
+  app
+    .listen({ port, host })
+    .then(() => {
+      console.log(`YAM Cloud API listening on http://${host}:${port}`);
+    })
+    .catch((err) => {
+      console.error("Failed to start YAM Cloud API:", err);
+      process.exit(1);
+    });
 }
