@@ -1,0 +1,287 @@
+import { formatCurrency } from "../tax/engine.js";
+import type { CurrencyConfig, TaxProfile } from "../tax/types.js";
+import type { FinalizedBill, KotTicket, OrderCartItem, OrderType } from "./types.js";
+
+export type ThermalPaperWidth = "80mm" | "58mm";
+
+function getColumns(width: ThermalPaperWidth): number {
+  return width === "80mm" ? 48 : 32;
+}
+
+function centerLine(text: string, cols: number): string {
+  const trimmed = text.slice(0, cols);
+  const pad = Math.max(0, Math.floor((cols - trimmed.length) / 2));
+  return " ".repeat(pad) + trimmed;
+}
+
+function leftRight(left: string, right: string, cols: number): string {
+  const maxLeft = Math.max(1, cols - right.length - 1);
+  const l = left.length > maxLeft ? left.slice(0, maxLeft) : left;
+  const spaces = Math.max(1, cols - l.length - right.length);
+  return `${l}${" ".repeat(spaces)}${right}`;
+}
+
+/**
+ * Generates station-wise delta KOT tickets from a cart (only newly added or reduced items).
+ */
+export function buildDeltaKots(params: {
+  items: OrderCartItem[];
+  orderType: OrderType;
+  tableCode?: string;
+  nextKotNumber: number;
+  nowIso?: string;
+}): KotTicket[] {
+  const byStation = new Map<string, KotTicket["items"]>();
+  for (const item of params.items) {
+    const delta = item.quantity - item.kotPrintedQty;
+    if (delta === 0) continue;
+    const list = byStation.get(item.kitchenStation) ?? [];
+    list.push({
+      name: item.name,
+      deltaQty: delta,
+      kitchenNote: item.kitchenNote,
+    });
+    byStation.set(item.kitchenStation, list);
+  }
+
+  let kotNum = params.nextKotNumber;
+  const createdAt = params.nowIso ?? new Date().toISOString();
+  const tickets: KotTicket[] = [];
+
+  for (const [station, stationItems] of byStation.entries()) {
+    tickets.push({
+      kotId: `kot-${kotNum}-${station}`,
+      kotNumber: kotNum,
+      station,
+      orderType: params.orderType,
+      tableCode: params.tableCode,
+      createdAt,
+      items: stationItems,
+    });
+    kotNum += 1;
+  }
+
+  return tickets;
+}
+
+/**
+ * Renders an 80mm or 58mm thermal KOT slip.
+ */
+export function renderKotSlip(kot: KotTicket, width: ThermalPaperWidth = "80mm"): string {
+  const cols = getColumns(width);
+  const divider = "-".repeat(cols);
+  const typeLabel = kot.channel
+    ? `${kot.channel}${kot.externalOrderId ? ` #${kot.externalOrderId}` : ""}`
+    : `${kot.orderType}${kot.tableCode ? ` (${kot.tableCode})` : ""}`;
+  const lines: string[] = [
+    centerLine(`*** KOT #${kot.kotNumber} [${kot.station}] ***`, cols),
+    leftRight(`Type: ${typeLabel}`, kot.createdAt.slice(11, 16), cols),
+    divider,
+  ];
+
+  for (const item of kot.items) {
+    const prefix = item.deltaQty > 0 ? `+${item.deltaQty}` : `${item.deltaQty} (CANCEL)`;
+    lines.push(leftRight(item.name, prefix, cols));
+    if (item.kitchenNote) {
+      lines.push(`  Note: ${item.kitchenNote}`);
+    }
+  }
+
+  lines.push(divider);
+  return lines.join("\n");
+}
+
+/**
+ * Renders an 80mm or 58mm thermal receipt (Rule 46 Tax Invoice or Composition Bill of Supply).
+ */
+export function renderThermalReceipt(params: {
+  bill: FinalizedBill;
+  restaurantName: string;
+  headerLines?: string[];
+  footerLines?: string[];
+  taxProfile: TaxProfile;
+  width?: ThermalPaperWidth;
+}): string {
+  const cols = getColumns(params.width ?? "80mm");
+  const divider = "-".repeat(cols);
+  const { bill, taxProfile } = params;
+  const calc = bill.calculation;
+  const fmt = (n: number) => formatCurrency(n, taxProfile.currency);
+
+  const lines: string[] = [];
+  lines.push(centerLine(params.restaurantName.toUpperCase(), cols));
+  for (const h of params.headerLines ?? []) {
+    lines.push(centerLine(h, cols));
+  }
+  if (taxProfile.taxRegistrationNumber) {
+    lines.push(centerLine(`GSTIN/Tax ID: ${taxProfile.taxRegistrationNumber}`, cols));
+  }
+  if (taxProfile.fssaiNumber) {
+    lines.push(centerLine(`FSSAI: ${taxProfile.fssaiNumber}`, cols));
+  }
+
+  const docTitle =
+    calc.documentType === "BILL_OF_SUPPLY"
+      ? "BILL OF SUPPLY"
+      : calc.documentType === "TAX_INVOICE"
+        ? "TAX INVOICE"
+        : "RECEIPT";
+  lines.push(divider);
+  lines.push(centerLine(docTitle, cols));
+  if (calc.mandatoryHeaderNote) {
+    lines.push(centerLine(calc.mandatoryHeaderNote, cols));
+  }
+  if (bill.status === "VOIDED") {
+    lines.push(centerLine(`*** VOIDED: ${bill.voidReason ?? "Cancelled"} ***`, cols));
+  }
+  lines.push(divider);
+
+  lines.push(leftRight(`Bill: ${bill.billNumber}`, bill.issuedAt.slice(0, 10), cols));
+  lines.push(
+    leftRight(
+      `${bill.orderType}${bill.tableCode ? ` / ${bill.tableCode}` : ""}`,
+      `Cashier: ${bill.cashierName}`,
+      cols,
+    ),
+  );
+  lines.push(divider);
+  lines.push(leftRight("Item (Qty x Rate)", "Amt", cols));
+  lines.push(divider);
+
+  for (const line of calc.lines) {
+    lines.push(leftRight(`${line.itemName}`, fmt(line.lineTotal), cols));
+    const detail = `  ${line.quantity} x ${fmt(line.unitPrice)}${line.hsnOrSac ? ` [SAC:${line.hsnOrSac}]` : ""}`;
+    lines.push(detail);
+  }
+
+  lines.push(divider);
+  lines.push(leftRight("Subtotal", fmt(calc.subtotal), cols));
+  if (calc.totalDiscount > 0) {
+    lines.push(leftRight("Discount", `-${fmt(calc.totalDiscount)}`, cols));
+  }
+  if (calc.serviceCharge > 0) {
+    lines.push(leftRight("Service Charge", fmt(calc.serviceCharge), cols));
+  }
+  for (const tax of calc.taxBreakdown) {
+    lines.push(leftRight(`${tax.name} (${tax.ratePercent}%)`, fmt(tax.amount), cols));
+  }
+  if (calc.roundOff !== 0) {
+    lines.push(leftRight("Round Off", fmt(calc.roundOff), cols));
+  }
+  lines.push(divider);
+  lines.push(leftRight("GRAND TOTAL", fmt(calc.grandTotal), cols));
+  lines.push(divider);
+
+  for (const p of bill.payments) {
+    if (p.method === "UPI" && p.upiAlias) {
+      lines.push(leftRight(`Paid (UPI - ${p.upiAlias})`, fmt(p.amount), cols));
+      if (p.upiId) {
+        lines.push(`  UPI ID: ${p.upiId}${p.upiProvider ? ` (${p.upiProvider})` : ""}`);
+      }
+    } else if (p.method === "CREDIT_TAB") {
+      lines.push(leftRight("CREDIT (PENDING)", fmt(p.amount), cols));
+    } else {
+      lines.push(leftRight(`Paid (${p.method})`, fmt(p.amount), cols));
+    }
+  }
+
+  if (bill.creditCustomer) {
+    lines.push(`Customer: ${bill.creditCustomer.name}`);
+    lines.push(`Phone: ${bill.creditCustomer.phone}`);
+  }
+
+  if (params.footerLines && params.footerLines.length > 0) {
+    lines.push(divider);
+    for (const f of params.footerLines) {
+      lines.push(centerLine(f, cols));
+    }
+  }
+
+  return lines.join("\n");
+}
+
+/**
+ * Renders an 80mm or 58mm thermal Parcel Bag Slip for Swiggy/Zomato/ONDC orders.
+ * Includes FSSAI, large Order ID for rider matching, items, notes, packaging, and Sec 9(5) notice.
+ */
+export function renderAggregatorParcelSlip(params: {
+  restaurantName: string;
+  headerLines?: string[];
+  fssaiNumber?: string;
+  gstin?: string;
+  channel: string;
+  externalOrderId: string;
+  kotNumbers?: number[];
+  receivedAt: string;
+  customerName?: string;
+  customerPhone?: string;
+  instructions?: string;
+  items: Array<{ name: string; quantity: number; unitPrice: number; note?: string }>;
+  subtotal: number;
+  packagingCharge?: number;
+  grandTotal: number;
+  currency?: CurrencyConfig;
+  width?: ThermalPaperWidth;
+}): string {
+  const cols = getColumns(params.width ?? "80mm");
+  const divider = "-".repeat(cols);
+  const eqDivider = "=".repeat(cols);
+  const defaultCurrency: CurrencyConfig = {
+    code: "INR",
+    symbol: "₹",
+    decimals: 2,
+    grouping: "INDIAN",
+    roundingMode: "NEAREST_1",
+  };
+  const fmt = (n: number) => formatCurrency(n, params.currency ?? defaultCurrency);
+
+  const lines: string[] = [];
+  lines.push(centerLine(params.restaurantName.toUpperCase(), cols));
+  for (const h of params.headerLines ?? []) {
+    lines.push(centerLine(h, cols));
+  }
+  if (params.fssaiNumber) {
+    lines.push(centerLine(`FSSAI Lic. No: ${params.fssaiNumber}`, cols));
+  }
+  if (params.gstin) {
+    lines.push(centerLine(`GSTIN: ${params.gstin}`, cols));
+  }
+  lines.push(eqDivider);
+  lines.push(centerLine(`*** ${params.channel.toUpperCase()} ORDER ***`, cols));
+  lines.push(centerLine(`ORDER ID: #${params.externalOrderId}`, cols));
+  if (params.kotNumbers && params.kotNumbers.length > 0) {
+    lines.push(centerLine(`KOT: #${params.kotNumbers.join(", #")}`, cols));
+  }
+  lines.push(leftRight("Date/Time:", params.receivedAt.slice(0, 16).replace("T", " "), cols));
+  lines.push(eqDivider);
+
+  for (const item of params.items) {
+    lines.push(leftRight(`${item.quantity} x ${item.name}`, fmt(item.unitPrice * item.quantity), cols));
+    if (item.note) {
+      lines.push(`   Note: ${item.note}`);
+    }
+  }
+
+  lines.push(divider);
+  lines.push(leftRight("Item Subtotal", fmt(params.subtotal), cols));
+  if (params.packagingCharge && params.packagingCharge > 0) {
+    lines.push(leftRight("Packaging Charge", fmt(params.packagingCharge), cols));
+  }
+  lines.push(leftRight("ORDER TOTAL", fmt(params.grandTotal), cols));
+  lines.push(centerLine(`PREPAID VIA ${params.channel.toUpperCase()}`, cols));
+  lines.push(centerLine("Tax Invoice issued by platform u/s 9(5)", cols));
+
+  if (params.customerName || params.customerPhone) {
+    lines.push(divider);
+    if (params.customerName) lines.push(`Customer: ${params.customerName}`);
+    if (params.customerPhone) lines.push(`Phone: ${params.customerPhone}`);
+  }
+  if (params.instructions) {
+    lines.push(divider);
+    lines.push(`Instructions: ${params.instructions}`);
+  }
+
+  lines.push(divider);
+  lines.push(centerLine("Verify Order ID with Rider before handoff", cols));
+  return lines.join("\n");
+}

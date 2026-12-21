@@ -1,0 +1,174 @@
+import React, { useState } from "react";
+import { hashPassword } from "../storage";
+import { ROLE_MATRIX, type RestaurantWorkspace, type UserAccount, type UserRole } from "../types";
+
+interface StaffManagerProps {
+  workspace: RestaurantWorkspace;
+  currentUser: UserAccount;
+  onUpdate: (updater: (prev: RestaurantWorkspace) => RestaurantWorkspace) => void;
+}
+
+export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerProps) {
+  const [fullName, setFullName] = useState("");
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [pin, setPin] = useState("");
+  const [role, setRole] = useState<UserRole>("CASHIER");
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleAddUser(e: React.FormEvent) {
+    e.preventDefault();
+    setError(null);
+    if (!fullName.trim() || !username.trim()) return setError("Full name and username are required.");
+    if (password.length < 6) return setError("Password must be at least 6 characters.");
+    const uname = username.trim().toLowerCase();
+    if (workspace.users.some((u) => u.username.toLowerCase() === uname)) {
+      return setError(`Username "${uname}" already exists.`);
+    }
+
+    const passwordHash = await hashPassword(password);
+    const newUser: UserAccount = {
+      id: `usr-${Date.now()}`,
+      fullName: fullName.trim(),
+      username: uname,
+      passwordHash,
+      pin: pin.trim() || "0000",
+      role,
+      active: true,
+    };
+
+    onUpdate((prev) => ({ ...prev, users: [...prev.users, newUser] }));
+    setFullName("");
+    setUsername("");
+    setPassword("");
+    setPin("");
+    setRole("CASHIER");
+  }
+
+  function deleteUser(userId: string) {
+    if (userId === currentUser.id) {
+      alert("You cannot delete your own currently logged-in account.");
+      return;
+    }
+    if (!window.confirm("Remove this staff account?")) return;
+    onUpdate((prev) => ({
+      ...prev,
+      users: prev.users.filter((u) => u.id !== userId),
+    }));
+  }
+
+  return (
+    <div className="page-wrap" style={{ display: "grid", gap: 16 }}>
+      <div className="panel">
+        <h3 style={{ margin: "0 0 10px" }}>Add Staff / User Account</h3>
+        {error && <div className="alert-error">{error}</div>}
+        <form onSubmit={handleAddUser} style={{ display: "grid", gap: 12 }}>
+          <div className="form-grid">
+            <div className="field">
+              <label>Full Name *</label>
+              <input className="input" value={fullName} onChange={(e) => setFullName(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Username *</label>
+              <input className="input" value={username} onChange={(e) => setUsername(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Password (min 6 chars) *</label>
+              <input
+                className="input"
+                type="password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </div>
+            <div className="field">
+              <label>Counter PIN</label>
+              <input className="input" maxLength={6} value={pin} onChange={(e) => setPin(e.target.value)} />
+            </div>
+            <div className="field">
+              <label>Role *</label>
+              <select className="select" value={role} onChange={(e) => setRole(e.target.value as UserRole)}>
+                {Object.entries(ROLE_MATRIX).map(([key, info]) => (
+                  <option key={key} value={key}>
+                    {info.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+          <div>
+            <button type="submit" className="btn btn-primary">
+              Create Staff User
+            </button>
+          </div>
+        </form>
+      </div>
+
+      <div className="panel">
+        <h3 style={{ margin: "0 0 10px" }}>Configured Users ({workspace.users.length})</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Username</th>
+              <th>Role</th>
+              <th>Status</th>
+              <th>Action</th>
+            </tr>
+          </thead>
+          <tbody>
+            {workspace.users.map((u) => (
+              <tr key={u.id}>
+                <td><strong>{u.fullName}</strong></td>
+                <td>{u.username}</td>
+                <td><span className="badge badge-role">{ROLE_MATRIX[u.role].label}</span></td>
+                <td>{u.active ? "Active" : "Disabled"}</td>
+                <td>
+                  {u.id !== currentUser.id && (
+                    <button className="btn btn-sm btn-danger-outline" onClick={() => deleteUser(u.id)}>
+                      Delete
+                    </button>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+
+      <div className="panel">
+        <h3 style={{ margin: "0 0 10px" }}>Role Permissions Matrix</h3>
+        <table>
+          <thead>
+            <tr>
+              <th>Role</th>
+              <th>Billing</th>
+              <th>Menu</th>
+              <th>Tables</th>
+              <th>Reports</th>
+              <th>Void Bill</th>
+              <th>Staff</th>
+              <th>Settings</th>
+              <th>Hard Purge</th>
+            </tr>
+          </thead>
+          <tbody>
+            {Object.entries(ROLE_MATRIX).map(([key, caps]) => (
+              <tr key={key}>
+                <td><strong>{caps.label}</strong></td>
+                <td>{caps.canBill ? "Yes" : "—"}</td>
+                <td>{caps.canManageMenu ? "Yes" : "—"}</td>
+                <td>{caps.canManageTables ? "Yes" : "—"}</td>
+                <td>{caps.canViewReports ? "Yes" : "—"}</td>
+                <td>{caps.canVoidBill ? "Yes" : "—"}</td>
+                <td>{caps.canManageStaff ? "Yes" : "—"}</td>
+                <td>{caps.canManageSettings ? "Yes" : "—"}</td>
+                <td>{caps.canHardPurge ? "Yes" : "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}

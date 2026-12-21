@@ -1,0 +1,115 @@
+import {
+  createIndiaGstCompositionPreset,
+  createIndiaGstRegularPreset,
+  createUaeVatPreset,
+  createUsSalesTaxPreset,
+  type IndiaGstMode,
+  type TaxProfile,
+} from "@yam/domain-core";
+import type { PlatformState, RestaurantWorkspace } from "./types";
+
+const PLATFORM_STORAGE_KEY = "yam_pos_platform_v2";
+
+export async function hashPassword(plain: string): Promise<string> {
+  if (typeof crypto !== "undefined" && crypto.subtle) {
+    const data = new TextEncoder().encode(`yam-pos-salt:${plain}`);
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    return Array.from(new Uint8Array(digest))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  let h = 2166136261;
+  for (let i = 0; i < plain.length; i++) {
+    h ^= plain.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return `fnv1a_${(h >>> 0).toString(16)}`;
+}
+
+export function buildTaxProfileForConfig(params: {
+  countryCode: "IN" | "AE" | "US";
+  indiaGstMode: IndiaGstMode;
+  gstin: string;
+  fssai: string;
+}): TaxProfile {
+  if (params.countryCode === "AE") {
+    return createUaeVatPreset(params.gstin || undefined);
+  }
+  if (params.countryCode === "US") {
+    return createUsSalesTaxPreset();
+  }
+  if (params.indiaGstMode === "COMPOSITION") {
+    return createIndiaGstCompositionPreset({
+      gstin: params.gstin || undefined,
+      fssai: params.fssai || undefined,
+    });
+  }
+  const preset = createIndiaGstRegularPreset({
+    gstin: params.gstin || undefined,
+    fssai: params.fssai || undefined,
+  });
+  if (params.indiaGstMode === "UNREGISTERED") {
+    return { ...preset, indiaGstMode: "UNREGISTERED" };
+  }
+  return preset;
+}
+
+function normalizeWorkspace(rw: RestaurantWorkspace): RestaurantWorkspace {
+  let upiAccounts = Array.isArray(rw.upiAccounts) ? rw.upiAccounts : [];
+  if (upiAccounts.length === 0 && rw.restaurant?.upiVpa?.trim()) {
+    upiAccounts = [
+      {
+        id: "upi-legacy-1",
+        alias: "Primary UPI",
+        provider: "UPI",
+        upiId: rw.restaurant.upiVpa.trim(),
+        bankName: "",
+        active: true,
+      },
+    ];
+  }
+  const stations =
+    Array.isArray(rw.stations) && rw.stations.length > 0
+      ? rw.stations
+      : [{ code: "MAIN", name: "Main Kitchen", sendToKds: true }];
+  return {
+    ...rw,
+    stations,
+    upiAccounts,
+    tableOrders: rw.tableOrders && typeof rw.tableOrders === "object" ? rw.tableOrders : {},
+    creditSettlements: Array.isArray(rw.creditSettlements) ? rw.creditSettlements : [],
+    expenses: Array.isArray(rw.expenses) ? rw.expenses : [],
+    customExpenseCategories: Array.isArray(rw.customExpenseCategories) ? rw.customExpenseCategories : [],
+    vendors: Array.isArray(rw.vendors) ? rw.vendors : [],
+  };
+}
+
+export function loadPlatform(): PlatformState {
+  try {
+    const raw = localStorage.getItem(PLATFORM_STORAGE_KEY);
+    if (!raw) return { platformAdmin: null, restaurants: {} };
+    const parsed = JSON.parse(raw) as PlatformState;
+    if (!parsed || typeof parsed !== "object") {
+      return { platformAdmin: null, restaurants: {} };
+    }
+    const rawRestaurants = parsed.restaurants ?? {};
+    const normalizedRestaurants: Record<string, RestaurantWorkspace> = {};
+    for (const [slug, rw] of Object.entries(rawRestaurants)) {
+      normalizedRestaurants[slug] = normalizeWorkspace(rw);
+    }
+    return {
+      platformAdmin: parsed.platformAdmin ?? null,
+      restaurants: normalizedRestaurants,
+    };
+  } catch {
+    return { platformAdmin: null, restaurants: {} };
+  }
+}
+
+export function savePlatform(state: PlatformState): void {
+  localStorage.setItem(PLATFORM_STORAGE_KEY, JSON.stringify(state));
+}
+
+export function clearPlatform(): void {
+  localStorage.removeItem(PLATFORM_STORAGE_KEY);
+}

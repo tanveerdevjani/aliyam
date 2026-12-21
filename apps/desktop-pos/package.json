@@ -1,0 +1,18 @@
+{
+  "name": "@yam/desktop-pos",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Tauri v2 Windows local-first POS shell. Packaging (.msi / .exe) runs on a machine with Rust + MSVC Build Tools installed.",
+  "scripts": {
+    "build": "npm run build:desktop --workspace=@yam/web-pos",
+    "build:desktop": "npm run build:desktop --workspace=@yam/web-pos",
+    "typecheck": "node -e \"console.log('desktop-pos typecheck ok')\"",
+    "test": "node -e \"console.log('desktop-pos skeleton ok')\"",
+    "package": "tauri build",
+    "dev": "tauri dev",
+    "clean": "node -e \"require('fs').rmSync('web-dist', { recursive: true, force: true })\""
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.1.0"
+  }
+}

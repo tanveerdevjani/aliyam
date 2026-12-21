@@ -1,0 +1,45 @@
+# ALIYAM Tech: company website (/) and ALIYAM POS (/pos/...)
+# Caddy obtains and renews HTTPS certificates automatically once DNS points to this VM.
+#
+# One-time setup on the VM: add this line to /etc/caddy/Caddyfile (it does not change frutara.in):
+#   import /var/www/pos/deploy/caddy/aliyamtechnologies.Caddyfile
+# Then: sudo caddy validate --config /etc/caddy/Caddyfile && sudo systemctl reload caddy
+
+aliyamtechnologies.in, www.aliyamtechnologies.in {
+	encode zstd gzip
+
+	# Cloud API: POS sync, config, and UrbanPiper webhooks (cloud-api listens on 127.0.0.1:4000 only)
+	@posapi path_regexp posapi ^/pos/[^/]+/(api|config)
+	handle @posapi {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /api/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /webhooks/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	# POS web app, built with base "/pos/"
+	# /pos              -> /pos/superadmin
+	# /pos/superadmin   -> Super Admin console
+	# /pos/<slug>       -> restaurant login (SPA fallback to index.html)
+	handle /pos {
+		redir /pos/superadmin 301
+	}
+
+	handle_path /pos/* {
+		root * /var/www/pos/apps/web-pos/dist
+		try_files {path} /index.html
+		file_server
+	}
+
+	# Company website at /
+	handle {
+		root * /var/www/pos/apps/company-site
+		try_files {path} /index.html
+		file_server
+	}
+}
