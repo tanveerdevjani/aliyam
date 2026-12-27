@@ -13,6 +13,7 @@ import { InMemoryPosStore } from "./store.js";
 import { PlatformSqliteDb, type PlatformAdminRecord } from "./platform-db.js";
 import { registerSuperAdminRoutes } from "./super-admin.js";
 import { registerAggregatorRoutes } from "./aggregators.js";
+import { registerAnfRoutes } from "./anf-industries.js";
 
 export function buildApp(): FastifyInstance {
   const app = Fastify({ logger: false, bodyLimit: 10 * 1024 * 1024 });
@@ -20,6 +21,7 @@ export function buildApp(): FastifyInstance {
   const platformDb = new PlatformSqliteDb();
   registerSuperAdminRoutes(app, store);
   registerAggregatorRoutes(app);
+  registerAnfRoutes(app);
 
   // Simple CORS headers for local Vite dev server in Phase 2
   app.addHook("onRequest", async (request, reply) => {

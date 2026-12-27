@@ -42,8 +42,11 @@ export class PlatformSqliteDb {
           platformAdmin: parsed.platformAdmin ?? null,
           restaurants: parsed.restaurants ?? {},
         };
-      } catch {
-        // Start fresh if file is corrupt
+      } catch (err) {
+        // Keep the unreadable file for recovery instead of overwriting it on the next save
+        const backup = `${resolved}.corrupt-${Date.now()}`;
+        fs.renameSync(resolved, backup);
+        console.error(`Platform data file could not be read; moved to ${backup}`, err);
       }
     }
   }
