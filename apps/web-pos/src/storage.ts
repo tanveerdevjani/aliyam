@@ -6,7 +6,13 @@ import {
   type IndiaGstMode,
   type TaxProfile,
 } from "@yam/domain-core";
-import type { PlatformState, RestaurantWorkspace } from "./types";
+import {
+  channelOrderKey,
+  tableKey,
+  type PlatformState,
+  type RestaurantWorkspace,
+  type TableOrderState,
+} from "./types";
 
 const PLATFORM_STORAGE_KEY = "yam_pos_platform_v2";
 
@@ -48,13 +54,48 @@ export function buildTaxProfileForConfig(params: {
     gstin: params.gstin || undefined,
     fssai: params.fssai || undefined,
   });
+  // Only two choices when pricing an item: 5% GST on top, or GST already in the price.
+  const { GST_5, GST_5_INCL, MRP_EXEMPT } = preset.taxGroups;
+  const profile: TaxProfile = {
+    ...preset,
+    taxGroups: {
+      GST_5: { ...GST_5, name: "5% GST extra (2.5% CGST + 2.5% SGST)" },
+      GST_5_INCL,
+      MRP_EXEMPT,
+    },
+  };
   if (params.indiaGstMode === "UNREGISTERED") {
-    return { ...preset, indiaGstMode: "UNREGISTERED" };
+    return { ...profile, indiaGstMode: "UNREGISTERED" };
   }
-  return preset;
+  return profile;
 }
 
-function normalizeWorkspace(rw: RestaurantWorkspace): RestaurantWorkspace {
+/** Older data keyed running orders by table code only, which mixed up equal codes in two sections. */
+function migrateTableOrders(rw: RestaurantWorkspace): Record<string, TableOrderState> {
+  const source = rw.tableOrders && typeof rw.tableOrders === "object" ? rw.tableOrders : {};
+  const result: Record<string, TableOrderState> = {};
+  for (const [key, order] of Object.entries(source)) {
+    if (key.includes("::")) {
+      result[key] = order;
+      continue;
+    }
+    const area = (rw.areas ?? []).find((a) => a.tables.some((t) => t.code === key));
+    if (area) {
+      result[tableKey(area.id, key)] = {
+        ...order,
+        channel: "DINE_IN",
+        tableCode: key,
+        areaId: area.id,
+        areaName: area.name,
+      };
+    } else {
+      result[`${channelOrderKey("TAKEAWAY")}-${key}`] = { ...order, channel: "TAKEAWAY", tableCode: undefined };
+    }
+  }
+  return result;
+}
+
+export function normalizeWorkspace(rw: RestaurantWorkspace): RestaurantWorkspace {
   let upiAccounts = Array.isArray(rw.upiAccounts) ? rw.upiAccounts : [];
   if (upiAccounts.length === 0 && rw.restaurant?.upiVpa?.trim()) {
     upiAccounts = [
@@ -72,11 +113,22 @@ function normalizeWorkspace(rw: RestaurantWorkspace): RestaurantWorkspace {
     Array.isArray(rw.stations) && rw.stations.length > 0
       ? rw.stations
       : [{ code: "MAIN", name: "Main Kitchen", sendToKds: true }];
+  const restaurant = { ...rw.restaurant, kdsEnabled: rw.restaurant.kdsEnabled ?? true };
+  let menuItems = rw.menuItems ?? [];
+  if (restaurant.countryCode === "IN" && restaurant.indiaGstMode !== "COMPOSITION") {
+    restaurant.taxProfile = buildTaxProfileForConfig(restaurant);
+    const groups = restaurant.taxProfile.taxGroups;
+    menuItems = menuItems.map((m) =>
+      m.isMrp || groups[m.taxGroupId] ? m : { ...m, taxGroupId: "GST_5" },
+    );
+  }
   return {
     ...rw,
+    restaurant,
+    menuItems,
     stations,
     upiAccounts,
-    tableOrders: rw.tableOrders && typeof rw.tableOrders === "object" ? rw.tableOrders : {},
+    tableOrders: migrateTableOrders(rw),
     creditSettlements: Array.isArray(rw.creditSettlements) ? rw.creditSettlements : [],
     expenses: Array.isArray(rw.expenses) ? rw.expenses : [],
     customExpenseCategories: Array.isArray(rw.customExpenseCategories) ? rw.customExpenseCategories : [],

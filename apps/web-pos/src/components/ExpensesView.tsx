@@ -354,7 +354,7 @@ export function ExpensesView({
             </form>
             {customCategories.length === 0 ? (
               <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
-                No custom categories added yet. All 14 default categories (Oil, Chicken, Mutton, Vegetables, Rent, Electricity, etc.) are already built in.
+                No custom categories added yet. All {DEFAULT_CATEGORIES.length} default categories (Oil, Chicken, Vegetables, Rent, Electricity, Staff Incentive, etc.) are already built in.
               </p>
             ) : (
               <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>

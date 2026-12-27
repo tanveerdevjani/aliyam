@@ -9,7 +9,7 @@ import {
   type CreditSettlement,
   type DailyExpense,
 } from "@yam/domain-core";
-import type { ExtendedBill, RestaurantWorkspace, UserRole } from "../types";
+import { isAggregator, type ExtendedBill, type RestaurantWorkspace, type UserRole } from "../types";
 
 interface DashboardViewProps {
   workspace: RestaurantWorkspace;
@@ -105,14 +105,16 @@ export function DashboardView({
     let creditBilled = 0;
     let creditPaid = 0;
     for (const o of scopedOutlets) {
+      const activeBillIds = new Set<string>();
       for (const b of o.bills) {
         if (b.status === "VOIDED") continue;
+        activeBillIds.add(b.id);
         for (const p of b.payments) {
           if (p.method === "CREDIT_TAB") creditBilled += p.amount;
         }
       }
       for (const s of o.creditSettlements) {
-        creditPaid += s.amount;
+        if (activeBillIds.has(s.billId)) creditPaid += s.amount;
       }
     }
     return round2(Math.max(0, creditBilled - creditPaid));
@@ -124,16 +126,19 @@ export function DashboardView({
     (sum, o) => sum + o.kdsTickets.filter((k) => k.status !== "BUMPED").length,
     0,
   );
-  const avgBill =
-    report.totalBills > 0
-      ? Math.round((report.grandTotalCollected / report.totalBills) * 100) / 100
-      : 0;
+  const pricedBills = report.totalBills - report.aggregatorOrders;
+  const avgBill = pricedBills > 0 ? round2(report.grandTotalCollected / pricedBills) : 0;
+  // Money that actually came in: today's sales minus credit given, plus old credit paid back
+  const salesPaidNow = round2(
+    report.paymentBreakdown.CASH + report.paymentBreakdown.UPI + report.paymentBreakdown.CARD,
+  );
+  const moneyReceived = round2(salesPaidNow + report.creditRecoveriesTotal);
 
   const channelTotals = useMemo(() => {
     const map: Record<string, { count: number; total: number }> = {
       DINE_IN: { count: 0, total: 0 },
       TAKEAWAY: { count: 0, total: 0 },
-      COUNTER_TOKEN: { count: 0, total: 0 },
+      DELIVERY: { count: 0, total: 0 },
       SWIGGY: { count: 0, total: 0 },
       ZOMATO: { count: 0, total: 0 },
     };
@@ -144,8 +149,16 @@ export function DashboardView({
       entry.total += b.calculation.grandTotal;
       map[b.channel] = entry;
     }
+    // Accepted UrbanPiper orders, unless someone also typed the same order in by hand
+    const typedIn = new Set(filteredBills.map((b) => b.externalOrderId).filter(Boolean));
+    for (const o of scopedOutlets.flatMap((w) => w.liveOrders ?? [])) {
+      if (o.status === "RELAYED" || o.status === "REJECTED" || o.id.startsWith("sim-")) continue;
+      if (!map[o.channel] || typedIn.has(o.externalOrderId)) continue;
+      if (isWithinDateTimeRange(o.receivedAt, fromDate, fromTime, toDate, toTime)) map[o.channel].count += 1;
+    }
     return map;
-  }, [filteredBills]);
+  }, [filteredBills, scopedOutlets, fromDate, fromTime, toDate, toTime]);
+  const onlineOrders = channelTotals.SWIGGY.count + channelTotals.ZOMATO.count;
 
   function applyPreset(preset: "CURRENT_DAY" | "PREV_DAY" | "LAST_7" | "ALL") {
     if (preset === "ALL") {
@@ -260,7 +273,31 @@ export function DashboardView({
             {fmt(report.grandTotalCollected)}
           </div>
           <div style={{ fontSize: 11, color: "var(--muted)" }}>
-            {report.totalBills} bills (avg {fmt(avgBill)})
+            {pricedBills} bills (avg {fmt(avgBill)}), credit bills included
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">Money Received (Window)</div>
+          <div className="kpi-value">{fmt(moneyReceived)}</div>
+          <div style={{ fontSize: 11, color: "var(--muted)" }}>
+            {fmt(salesPaidNow)} from sales + {fmt(report.creditRecoveriesTotal)} old credit paid
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">Swiggy / Zomato Orders</div>
+          <div className="kpi-value">{onlineOrders}</div>
+          <div style={{ fontSize: 11, color: "var(--muted)" }}>
+            Swiggy {channelTotals.SWIGGY.count}, Zomato {channelTotals.ZOMATO.count}
+          </div>
+        </div>
+
+        <div className="kpi-card">
+          <div className="kpi-label">GST Payable</div>
+          <div className="kpi-value">{fmt(report.totalTaxCollected)}</div>
+          <div style={{ fontSize: 11, color: "var(--muted)" }}>
+            On {fmt(report.gstTaxableSales)}. MRP / no GST: {fmt(report.nonGstSales)}
           </div>
         </div>
 
@@ -283,7 +320,7 @@ export function DashboardView({
             {fmt(netProfitOrLoss)}
           </div>
           <div style={{ fontSize: 11, color: "var(--muted)" }}>
-            GST: {fmt(report.totalTaxCollected)} (excl. Sec 9(5))
+            Before paying GST
           </div>
         </div>
 
@@ -297,12 +334,14 @@ export function DashboardView({
           </div>
         </div>
 
-        <div className="kpi-card">
-          <div className="kpi-label">Active Kitchen KOTs</div>
-          <div className="kpi-value" style={{ color: activeKds > 0 ? "var(--warn)" : "var(--text)" }}>
-            {activeKds}
+        {scopedOutlets.some((o) => o.restaurant.kdsEnabled) && (
+          <div className="kpi-card">
+            <div className="kpi-label">Active Kitchen KOTs</div>
+            <div className="kpi-value" style={{ color: activeKds > 0 ? "var(--warn)" : "var(--text)" }}>
+              {activeKds}
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {canViewAllOutlets && outletScope === "ALL_CLIENT_OUTLETS" && (
@@ -351,14 +390,14 @@ export function DashboardView({
 
       <div className="form-grid">
         <div className="panel">
-          <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Payment Breakdown &amp; Credit Recoveries</h3>
+          <h3 style={{ margin: "0 0 10px", fontSize: 15 }}>Money Received</h3>
           <table>
             <thead>
               <tr>
                 <th>Mode</th>
-                <th>Direct Sales</th>
-                <th>Credit Paid</th>
-                <th>Total In</th>
+                <th>From Sales</th>
+                <th>Old Credit Paid</th>
+                <th>Received</th>
               </tr>
             </thead>
             <tbody>
@@ -381,19 +420,18 @@ export function DashboardView({
                 <td><strong>{fmt(round2(report.paymentBreakdown.CARD + report.creditRecoveriesByMode.CARD))}</strong></td>
               </tr>
               <tr>
-                <td><strong>Credit Issued (Pending)</strong></td>
-                <td style={{ color: "var(--warn)" }}>{fmt(report.paymentBreakdown.CREDIT_TAB)}</td>
-                <td>—</td>
-                <td style={{ color: "var(--warn)" }}>{fmt(report.paymentBreakdown.CREDIT_TAB)}</td>
-              </tr>
-              <tr>
-                <td><strong>Swiggy / Zomato Settlement</strong></td>
-                <td>{fmt(report.paymentBreakdown.AGGREGATOR_SETTLEMENT)}</td>
-                <td>—</td>
-                <td>{fmt(report.paymentBreakdown.AGGREGATOR_SETTLEMENT)}</td>
+                <td><strong>Total</strong></td>
+                <td><strong>{fmt(salesPaidNow)}</strong></td>
+                <td><strong>{fmt(report.creditRecoveriesTotal)}</strong></td>
+                <td><strong>{fmt(moneyReceived)}</strong></td>
               </tr>
             </tbody>
           </table>
+          <p style={{ margin: "10px 0 0", fontSize: 12, color: "var(--muted)" }}>
+            Sold on credit in this window: <strong>{fmt(report.paymentBreakdown.CREDIT_TAB)}</strong>. It counts as a
+            sale on the bill date. When the customer pays later it shows under Old Credit Paid and is not added to
+            sales again.
+          </p>
         </div>
 
         <div className="panel">
@@ -547,7 +585,7 @@ export function DashboardView({
                 <tr key={ch}>
                   <td><strong>{ch.replace("_", " ")}</strong></td>
                   <td>{val.count}</td>
-                  <td>{fmt(val.total)}</td>
+                  <td>{isAggregator(ch) ? "NA" : fmt(val.total)}</td>
                 </tr>
               ))}
             </tbody>

@@ -1,8 +1,8 @@
 import React, { useState } from "react";
-import { validateTenantSlug, type IndiaGstMode } from "@yam/domain-core";
+import { validateTenantSlug } from "@yam/domain-core";
 import { buildTaxProfileForConfig, hashPassword } from "../storage";
 import type { CloudSyncStatus } from "../cloudSync";
-import type { PlatformState, RestaurantWorkspace } from "../types";
+import { SUPERADMIN_USERNAME, type PlatformState, type RestaurantWorkspace } from "../types";
 
 interface SuperAdminPortalProps {
   platform: PlatformState;
@@ -38,7 +38,6 @@ export function SuperAdminPortal({
   const [slug, setSlug] = useState("");
   const [city, setCity] = useState("");
   const [countryCode, setCountryCode] = useState<"IN" | "AE" | "US">("IN");
-  const [indiaGstMode, setIndiaGstMode] = useState<IndiaGstMode>("REGULAR");
   const [gstin, setGstin] = useState("");
   const [fssai, setFssai] = useState("");
   const [upiVpa, setUpiVpa] = useState("");
@@ -46,6 +45,10 @@ export function SuperAdminPortal({
   const [ownerName, setOwnerName] = useState("");
   const [ownerUsername, setOwnerUsername] = useState("");
   const [ownerPassword, setOwnerPassword] = useState("");
+  const [superPassword, setSuperPassword] = useState("");
+  // Changing the superadmin password of an existing restaurant
+  const [pwSlug, setPwSlug] = useState<string | null>(null);
+  const [pwValue, setPwValue] = useState("");
   const [provisionError, setProvisionError] = useState<string | null>(null);
   const [copiedSlug, setCopiedSlug] = useState<string | null>(null);
 
@@ -105,10 +108,21 @@ export function SuperAdminPortal({
       return setProvisionError("Owner name, username, and password (min 6 chars) are required.");
     }
 
+    if (ownerUsername.trim().toLowerCase() === SUPERADMIN_USERNAME) {
+      return setProvisionError(`"${SUPERADMIN_USERNAME}" is reserved. Choose another owner username.`);
+    }
+    if (superPassword.length < 6) {
+      return setProvisionError("Set a superadmin password (min 6 chars) for this restaurant.");
+    }
+    if (superPassword === ownerPassword) {
+      return setProvisionError("The superadmin password must be different from the owner password.");
+    }
+
     const ownerHash = await hashPassword(ownerPassword);
+    const superAdminPasswordHash = await hashPassword(superPassword);
     const taxProfile = buildTaxProfileForConfig({
       countryCode,
-      indiaGstMode,
+      indiaGstMode: "REGULAR",
       gstin: gstin.trim(),
       fssai: fssai.trim(),
     });
@@ -120,7 +134,7 @@ export function SuperAdminPortal({
         name: restaurantName.trim(),
         city: city.trim(),
         countryCode,
-        indiaGstMode,
+        indiaGstMode: "REGULAR",
         gstin: gstin.trim(),
         fssai: fssai.trim(),
         upiVpa: upiVpa.trim(),
@@ -131,6 +145,7 @@ export function SuperAdminPortal({
         receiptHeader: [city.trim()],
         receiptFooter: ["Thank you for dining with us!"],
         taxProfile,
+        kdsEnabled: false,
         aggregators: {
           SWIGGY: {
             enabled: true,
@@ -194,6 +209,7 @@ export function SuperAdminPortal({
           active: true,
         },
       ],
+      superAdminPasswordHash,
       kdsTickets: [],
       bills: [],
       creditSettlements: [],
@@ -219,6 +235,25 @@ export function SuperAdminPortal({
     setOwnerName("");
     setOwnerUsername("");
     setOwnerPassword("");
+    setSuperPassword("");
+  }
+
+  async function handleSetSuperPassword(e: React.FormEvent) {
+    e.preventDefault();
+    if (!pwSlug) return;
+    if (pwValue.length < 6) return alert("Password must be at least 6 characters.");
+    const slugToUpdate = pwSlug;
+    const superAdminPasswordHash = await hashPassword(pwValue);
+    onUpdatePlatform((prev) => {
+      const rw = prev.restaurants[slugToUpdate];
+      if (!rw) return prev;
+      return {
+        ...prev,
+        restaurants: { ...prev.restaurants, [slugToUpdate]: { ...rw, superAdminPasswordHash } },
+      };
+    });
+    setPwSlug(null);
+    setPwValue("");
   }
 
   function copyClientUrl(s: string) {
@@ -355,7 +390,8 @@ export function SuperAdminPortal({
           <h3 style={{ margin: "0 0 6px" }}>Onboard New Client / Restaurant</h3>
           <p style={{ margin: "0 0 14px", fontSize: 13, color: "var(--muted)" }}>
             Create a restaurant URL (<code>/pos/&lt;slug&gt;</code>) and initial Owner credentials to
-            hand over to your client. You can also log into any restaurant using your Super-Admin credentials.
+            hand over to your client. Your own login there is always <code>{SUPERADMIN_USERNAME}</code> with the
+            password you set below; the client never sees it in their staff list.
           </p>
           {provisionError && <div className="alert-error">{provisionError}</div>}
 
@@ -403,16 +439,6 @@ export function SuperAdminPortal({
                   <option value="US">United States (USD $)</option>
                 </select>
               </div>
-              {countryCode === "IN" && (
-                <div className="field">
-                  <label>India GST Mode</label>
-                  <select className="select" value={indiaGstMode} onChange={(e) => setIndiaGstMode(e.target.value as IndiaGstMode)}>
-                    <option value="REGULAR">Regular GST (Tax Invoice)</option>
-                    <option value="COMPOSITION">Composition (Bill of Supply)</option>
-                    <option value="UNREGISTERED">Unregistered (Receipt)</option>
-                  </select>
-                </div>
-              )}
               <div className="field">
                 <label>Subscription Plan</label>
                 <select
@@ -451,6 +477,10 @@ export function SuperAdminPortal({
               <div className="field">
                 <label>Initial Owner Password (min 6 chars) *</label>
                 <input className="input" type="password" value={ownerPassword} onChange={(e) => setOwnerPassword(e.target.value)} />
+              </div>
+              <div className="field">
+                <label>Password for "{SUPERADMIN_USERNAME}" (yours, min 6 chars) *</label>
+                <input className="input" type="password" autoComplete="new-password" value={superPassword} onChange={(e) => setSuperPassword(e.target.value)} />
               </div>
             </div>
 
@@ -502,7 +532,7 @@ export function SuperAdminPortal({
                       <td>
                         <strong>{rw.restaurant.name}</strong>
                         <div style={{ fontSize: 11, color: "var(--muted)" }}>
-                          {rw.restaurant.city} • {rw.restaurant.countryCode} ({rw.restaurant.indiaGstMode})
+                          {rw.restaurant.city} • {rw.restaurant.countryCode}
                         </div>
                       </td>
                       <td>
@@ -517,6 +547,31 @@ export function SuperAdminPortal({
                         <button className="btn btn-sm" onClick={() => copyClientUrl(s)}>
                           {copiedSlug === s ? "Copied!" : "Copy URL"}
                         </button>
+                        {pwSlug === s ? (
+                          <form onSubmit={handleSetSuperPassword} style={{ display: "flex", gap: 6 }}>
+                            <input
+                              className="input"
+                              type="password"
+                              autoFocus
+                              autoComplete="new-password"
+                              placeholder="New superadmin password"
+                              value={pwValue}
+                              onChange={(e) => setPwValue(e.target.value)}
+                            />
+                            <button type="submit" className="btn btn-sm btn-primary">Save</button>
+                            <button type="button" className="btn btn-sm" onClick={() => setPwSlug(null)}>Cancel</button>
+                          </form>
+                        ) : (
+                          <button
+                            className="btn btn-sm"
+                            onClick={() => {
+                              setPwSlug(s);
+                              setPwValue("");
+                            }}
+                          >
+                            {rw.superAdminPasswordHash ? "Change superadmin password" : "Set superadmin password"}
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

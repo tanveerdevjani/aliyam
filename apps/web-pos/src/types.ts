@@ -2,6 +2,7 @@ import type {
   CreditSettlement,
   CustomExpenseCategory,
   DailyExpense,
+  DeliveryInfo,
   ExpenseVendor,
   FinalizedBill,
   IndiaGstMode,
@@ -156,14 +157,26 @@ export interface KdsTicket {
   }>;
 }
 
+export type OrderChannel = "SWIGGY" | "ZOMATO" | "TAKEAWAY" | "DELIVERY";
+
 export interface ExtendedBill extends FinalizedBill {
   outletSlug: string;
   outletName: string;
   outletGstin?: string;
-  channel: "DINE_IN" | "TAKEAWAY" | "COUNTER_TOKEN" | "SWIGGY" | "ZOMATO";
+  channel: "DINE_IN" | "COUNTER_TOKEN" | OrderChannel;
   /** Swiggy / Zomato Order ID (from online webhook or entered manually in offline mode) */
   externalOrderId?: string;
   entryMode?: "ONLINE_WEBHOOK" | "MANUAL_OFFLINE";
+  /** Section the table belongs to; two sections may both have a "T1" */
+  areaName?: string;
+  /** Key in tableOrders the bill came from, used when an owner reopens it */
+  orderKey?: string;
+  /** Original cart, needed to reopen the bill for editing */
+  orderItems?: OrderCartItem[];
+  billDiscount?: number;
+  settledAt?: string;
+  /** Every time an owner reopened this bill after it was finalized */
+  editLog?: Array<{ at: string; by: string; previousTotal: number }>;
 }
 
 export interface RestaurantConfig {
@@ -189,14 +202,27 @@ export interface RestaurantConfig {
     ZOMATO: AggregatorChannelConfig;
   };
   urbanPiper?: UrbanPiperConfig;
+  /** false = no kitchen screen, so every KOT is printed automatically */
+  kdsEnabled: boolean;
 }
 
 export interface TableOrderState {
-  tableCode: string;
+  channel: "DINE_IN" | OrderChannel;
+  /** Dine-in only */
+  tableCode?: string;
+  areaId?: string;
+  areaName?: string;
+  /** Swiggy/Zomato order ID */
+  externalOrderId?: string;
+  delivery?: DeliveryInfo;
   items: OrderCartItem[];
   billDiscount: number;
   status: "RUNNING" | "KOT_PRINTED";
   openedAt: string;
+  /** Bill already given to the customer, payment mode not known yet. Not a sale until settled. */
+  pendingBill?: ExtendedBill;
+  /** An owner unlocked the printed bill for changes */
+  reopened?: boolean;
 }
 
 export interface RestaurantWorkspace {
@@ -206,10 +232,13 @@ export interface RestaurantWorkspace {
   printers: PrinterConfig[];
   upiAccounts: UpiAccount[];
   areas: AreaConfig[];
+  /** Keyed by tableKey(areaId, code) for tables, channelOrderKey() for Swiggy/Zomato/Takeaway/Delivery */
   tableOrders: Record<string, TableOrderState>;
   categories: CategoryConfig[];
   menuItems: MenuItemConfig[];
   users: UserAccount[];
+  /** Password for the fixed "superadmin" login. Deliberately not part of users, so no screen lists it. */
+  superAdminPasswordHash?: string;
   kdsTickets: KdsTicket[];
   liveOrders?: LiveOnlineOrder[];
   bills: ExtendedBill[];
@@ -226,6 +255,35 @@ export interface PlatformState {
   restaurants: Record<string, RestaurantWorkspace>;
 }
 
+export const SUPERADMIN_USERNAME = "superadmin";
+
+export const ORDER_CHANNELS: Array<{ channel: OrderChannel; label: string }> = [
+  { channel: "SWIGGY", label: "Swiggy" },
+  { channel: "ZOMATO", label: "Zomato" },
+  { channel: "TAKEAWAY", label: "Takeaway" },
+  { channel: "DELIVERY", label: "Delivery" },
+];
+
+export function tableKey(areaId: string, code: string): string {
+  return `TBL::${areaId}::${code}`;
+}
+
+export function channelOrderKey(channel: OrderChannel): string {
+  return `CH::${channel}::${Date.now()}`;
+}
+
+export function isAggregator(channel: string): boolean {
+  return channel === "SWIGGY" || channel === "ZOMATO";
+}
+
+export function isUrbanPiperConfigured(r: RestaurantConfig): boolean {
+  const up = r.urbanPiper;
+  return Boolean(up?.enabled && up.username.trim() && up.apiKey.trim());
+}
+
+/** Roles an owner can hand out. Superadmin is never listed; Cashier only exists on older accounts. */
+export const ASSIGNABLE_ROLES: UserRole[] = ["OWNER", "MANAGER", "CAPTAIN", "KITCHEN"];
+
 export interface RoleCapabilities {
   label: string;
   description: string;
@@ -239,6 +297,9 @@ export interface RoleCapabilities {
   canViewReports: boolean;
   canManageExpenses: boolean;
   canManageCredit: boolean;
+  /** Print and settle bills */
+  canPrintBill: boolean;
+  /** Void or change a bill after printing, and remove items already sent to the kitchen */
   canVoidBill: boolean;
   canHardPurge: boolean;
 }
@@ -257,6 +318,7 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     canViewReports: true,
     canManageExpenses: true,
     canManageCredit: true,
+    canPrintBill: true,
     canVoidBill: true,
     canHardPurge: true,
   },
@@ -273,23 +335,25 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     canViewReports: true,
     canManageExpenses: true,
     canManageCredit: true,
+    canPrintBill: true,
     canVoidBill: true,
     canHardPurge: false,
   },
   MANAGER: {
     label: "Outlet Manager",
-    description: "Operations: dashboard, billing, KDS, menu edits, expenses, credit ledger, reports, and bill voids.",
+    description: "Operations: dashboard, billing, bill printing, expenses, credit ledger and reports.",
     canViewDashboard: true,
     canBill: true,
     canUseKds: true,
-    canManageMenu: true,
+    canManageMenu: false,
     canManageTables: false,
     canManageStaff: false,
     canManageSettings: false,
     canViewReports: true,
     canManageExpenses: true,
     canManageCredit: true,
-    canVoidBill: true,
+    canPrintBill: true,
+    canVoidBill: false,
     canHardPurge: false,
   },
   CASHIER: {
@@ -297,7 +361,7 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     description: "Counter billing, KOT generation, credit settlement, daily expenses, and payment settlement.",
     canViewDashboard: false,
     canBill: true,
-    canUseKds: false,
+    canUseKds: true,
     canManageMenu: false,
     canManageTables: false,
     canManageStaff: false,
@@ -305,6 +369,7 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     canViewReports: false,
     canManageExpenses: true,
     canManageCredit: true,
+    canPrintBill: true,
     canVoidBill: false,
     canHardPurge: false,
   },
@@ -313,7 +378,7 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     description: "Table selection and sending Kitchen Order Tickets (KOT).",
     canViewDashboard: false,
     canBill: true,
-    canUseKds: false,
+    canUseKds: true,
     canManageMenu: false,
     canManageTables: false,
     canManageStaff: false,
@@ -321,6 +386,7 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     canViewReports: false,
     canManageExpenses: false,
     canManageCredit: false,
+    canPrintBill: false,
     canVoidBill: false,
     canHardPurge: false,
   },
@@ -337,6 +403,7 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     canViewReports: false,
     canManageExpenses: false,
     canManageCredit: false,
+    canPrintBill: false,
     canVoidBill: false,
     canHardPurge: false,
   },

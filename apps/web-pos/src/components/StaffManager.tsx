@@ -1,6 +1,6 @@
 import React, { useState } from "react";
 import { hashPassword } from "../storage";
-import { ROLE_MATRIX, type RestaurantWorkspace, type UserAccount, type UserRole } from "../types";
+import { ASSIGNABLE_ROLES, ROLE_MATRIX, SUPERADMIN_USERNAME, type RestaurantWorkspace, type UserAccount, type UserRole } from "../types";
 
 interface StaffManagerProps {
   workspace: RestaurantWorkspace;
@@ -13,8 +13,9 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [pin, setPin] = useState("");
-  const [role, setRole] = useState<UserRole>("CASHIER");
+  const [role, setRole] = useState<UserRole>("CAPTAIN");
   const [error, setError] = useState<string | null>(null);
+  const staff = workspace.users.filter((u) => u.role !== "SUPER_ADMIN");
 
   async function handleAddUser(e: React.FormEvent) {
     e.preventDefault();
@@ -22,6 +23,7 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
     if (!fullName.trim() || !username.trim()) return setError("Full name and username are required.");
     if (password.length < 6) return setError("Password must be at least 6 characters.");
     const uname = username.trim().toLowerCase();
+    if (uname === SUPERADMIN_USERNAME) return setError("This username is reserved. Please choose another one.");
     if (workspace.users.some((u) => u.username.toLowerCase() === uname)) {
       return setError(`Username "${uname}" already exists.`);
     }
@@ -42,7 +44,7 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
     setUsername("");
     setPassword("");
     setPin("");
-    setRole("CASHIER");
+    setRole("CAPTAIN");
   }
 
   function deleteUser(userId: string) {
@@ -88,9 +90,9 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
             <div className="field">
               <label>Role *</label>
               <select className="select" value={role} onChange={(e) => setRole(e.target.value as UserRole)}>
-                {Object.entries(ROLE_MATRIX).map(([key, info]) => (
+                {ASSIGNABLE_ROLES.map((key) => (
                   <option key={key} value={key}>
-                    {info.label}
+                    {ROLE_MATRIX[key].label}
                   </option>
                 ))}
               </select>
@@ -105,7 +107,7 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
       </div>
 
       <div className="panel">
-        <h3 style={{ margin: "0 0 10px" }}>Configured Users ({workspace.users.length})</h3>
+        <h3 style={{ margin: "0 0 10px" }}>Configured Users ({staff.length})</h3>
         <table>
           <thead>
             <tr>
@@ -117,7 +119,7 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
             </tr>
           </thead>
           <tbody>
-            {workspace.users.map((u) => (
+            {staff.map((u) => (
               <tr key={u.id}>
                 <td><strong>{u.fullName}</strong></td>
                 <td>{u.username}</td>
@@ -142,28 +144,28 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
           <thead>
             <tr>
               <th>Role</th>
-              <th>Billing</th>
+              <th>Take Orders</th>
+              <th>Print / Settle Bill</th>
               <th>Menu</th>
               <th>Tables</th>
               <th>Reports</th>
-              <th>Void Bill</th>
+              <th>Edit / Void Bill</th>
               <th>Staff</th>
               <th>Settings</th>
-              <th>Hard Purge</th>
             </tr>
           </thead>
           <tbody>
-            {Object.entries(ROLE_MATRIX).map(([key, caps]) => (
+            {ASSIGNABLE_ROLES.map((key) => ({ key, caps: ROLE_MATRIX[key] })).map(({ key, caps }) => (
               <tr key={key}>
                 <td><strong>{caps.label}</strong></td>
                 <td>{caps.canBill ? "Yes" : "—"}</td>
+                <td>{caps.canPrintBill ? "Yes" : "—"}</td>
                 <td>{caps.canManageMenu ? "Yes" : "—"}</td>
                 <td>{caps.canManageTables ? "Yes" : "—"}</td>
                 <td>{caps.canViewReports ? "Yes" : "—"}</td>
                 <td>{caps.canVoidBill ? "Yes" : "—"}</td>
                 <td>{caps.canManageStaff ? "Yes" : "—"}</td>
                 <td>{caps.canManageSettings ? "Yes" : "—"}</td>
-                <td>{caps.canHardPurge ? "Yes" : "—"}</td>
               </tr>
             ))}
           </tbody>

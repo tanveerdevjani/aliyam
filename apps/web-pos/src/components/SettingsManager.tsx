@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import type { IndiaGstMode, StationConfig, ThermalPaperWidth, UpiAccount } from "@yam/domain-core";
-import { buildTaxProfileForConfig } from "../storage";
+import { buildTaxProfileForConfig, normalizeWorkspace } from "../storage";
+import { TablesSettings } from "./TablesSettings";
 import type { AggregatorChannelConfig, PrinterConfig, RestaurantWorkspace, UrbanPiperConfig } from "../types";
 
 const UPI_PROVIDERS = [
@@ -81,7 +82,7 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
       gstin: gstin.trim(),
       fssai: fssai.trim(),
     });
-    onUpdate((prev) => ({
+    onUpdate((prev) => normalizeWorkspace({
       ...prev,
       restaurant: {
         ...prev.restaurant,
@@ -219,8 +220,26 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
     }));
   }
 
+  function toggleKds() {
+    const turnOff = r.kdsEnabled;
+    const openTickets = workspace.kdsTickets.filter((k) => k.status !== "BUMPED").length;
+    if (
+      turnOff &&
+      openTickets > 0 &&
+      !window.confirm(`${openTickets} KOT(s) are still open on the kitchen display. Close them and turn it off?`)
+    ) {
+      return;
+    }
+    onUpdate((prev) => ({
+      ...prev,
+      restaurant: { ...prev.restaurant, kdsEnabled: !turnOff },
+      kdsTickets: turnOff ? prev.kdsTickets.map((k) => ({ ...k, status: "BUMPED" })) : prev.kdsTickets,
+    }));
+  }
+
   function exportJsonBackup() {
-    const blob = new Blob([JSON.stringify(workspace, null, 2)], { type: "application/json" });
+    const { superAdminPasswordHash: _hidden, ...backup } = workspace;
+    const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url;
@@ -247,20 +266,13 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
         ) {
           return;
         }
-        onUpdate(() => ({
+        // A backup file must never change or add superadmin access
+        const restored = normalizeWorkspace({
           ...parsed,
           restaurant: { ...parsed.restaurant, slug: workspace.restaurant.slug },
-          stations:
-            Array.isArray(parsed.stations) && parsed.stations.length > 0
-              ? parsed.stations
-              : [{ code: "MAIN", name: "Main Kitchen", sendToKds: true }],
-          upiAccounts: Array.isArray(parsed.upiAccounts) ? parsed.upiAccounts : [],
-          tableOrders: parsed.tableOrders && typeof parsed.tableOrders === "object" ? parsed.tableOrders : {},
-          creditSettlements: Array.isArray(parsed.creditSettlements) ? parsed.creditSettlements : [],
-          expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
-          customExpenseCategories: Array.isArray(parsed.customExpenseCategories) ? parsed.customExpenseCategories : [],
-          vendors: Array.isArray(parsed.vendors) ? parsed.vendors : [],
-        }));
+          users: (parsed.users ?? []).filter((u) => u.role !== "SUPER_ADMIN"),
+        });
+        onUpdate((prev) => ({ ...restored, superAdminPasswordHash: prev.superAdminPasswordHash }));
         alert("Backup restored successfully!");
       } catch {
         alert("Could not parse the selected .pospack.json file.");
@@ -297,17 +309,19 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
                 <option value="US">United States (USD $)</option>
               </select>
             </div>
-            {countryCode === "IN" && (
+            {/* Only restaurants set up earlier as Composition/Unregistered see this, to move to 5% GST */}
+            {countryCode === "IN" && r.indiaGstMode !== "REGULAR" && (
               <div className="field">
-                <label>India GST Mode</label>
+                <label>GST Setup</label>
                 <select
                   className="select"
                   value={indiaGstMode}
                   onChange={(e) => setIndiaGstMode(e.target.value as IndiaGstMode)}
                 >
-                  <option value="REGULAR">Regular GST (Tax Invoice)</option>
-                  <option value="COMPOSITION">Composition Scheme (Bill of Supply)</option>
-                  <option value="UNREGISTERED">Unregistered (Receipt)</option>
+                  <option value={r.indiaGstMode}>
+                    {r.indiaGstMode === "COMPOSITION" ? "Composition Scheme (current)" : "Unregistered (current)"}
+                  </option>
+                  <option value="REGULAR">5% GST (extra or included in price)</option>
                 </select>
               </div>
             )}
@@ -367,9 +381,8 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
           <h3 style={{ margin: 0 }}>2. Swiggy & Zomato Integration (Online Webhook + Manual Offline)</h3>
           <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
             Swiggy & Zomato settle payments weekly/monthly directly to your bank and collect GST
-            under Section 9(5). Because their commissions (22–30%) and coupons vary per order, the
-            POS records the <strong>Order ID & Menu Value</strong> as <strong>Aggregator Settlement</strong>{" "}
-            without guessing commission or adding restaurant GST.
+            under Section 9(5). Their prices vary per order, so the POS records only the{" "}
+            <strong>order ID and items</strong>. Reports show the number of orders, not the amount.
           </p>
           <div className="form-grid">
             {(
@@ -407,7 +420,7 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
                     checked={cfg.autoAcceptOnlineOrders}
                     onChange={(e) => setter({ ...cfg, autoAcceptOnlineOrders: e.target.checked })}
                   />
-                  <span>Auto-accept incoming online {label} orders & send to KDS</span>
+                  <span>Auto-accept incoming online {label} orders & send to kitchen</span>
                 </label>
                 <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12, cursor: "pointer" }}>
                   <input
@@ -549,8 +562,8 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
       <div className="panel" style={{ display: "grid", gap: 12 }}>
         <h3 style={{ margin: 0 }}>4. Thermal Printer & Cash Drawer Configuration</h3>
         <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
-          Use <strong>Browser Print</strong> in WebApp mode, or <strong>LAN TCP (Port 9100)</strong> /{" "}
-          <strong>USB Spooler</strong> via the Local PC Edge Hub for silent zero-popup thermal printing.
+          KOTs and bills print through the browser, on the default printer of the device that sends them. The LAN
+          and USB entries below are saved for reference and are not used for printing yet.
         </p>
 
         <form onSubmit={addPrinter} className="form-grid" style={{ alignItems: "end" }}>
@@ -627,7 +640,11 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
                   <button
                     type="button"
                     className="btn btn-sm"
-                    onClick={() => alert(`Test print sent to ${p.name} (${p.connectionType}, ${p.paperWidth}).`)}
+                    onClick={() =>
+                      alert(
+                        "Slips print on the printer selected in this device's browser. Send a KOT or reprint a bill to test it.",
+                      )
+                    }
                   >
                     Test Print
                   </button>
@@ -639,6 +656,21 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
             ))}
           </tbody>
         </table>
+      </div>
+
+      <TablesSettings workspace={workspace} onUpdate={onUpdate} />
+
+      <div className="panel" style={{ display: "grid", gap: 8 }}>
+        <h3 style={{ margin: 0 }}>Kitchen Display (KDS)</h3>
+        <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, cursor: "pointer" }}>
+          <input type="checkbox" checked={r.kdsEnabled} onChange={toggleKds} />
+          This restaurant has a kitchen display screen
+        </label>
+        <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
+          {r.kdsEnabled
+            ? "KOTs appear on the Kitchen KDS screen."
+            : "The Kitchen KDS button is hidden and every KOT is printed as soon as it is sent."}
+        </p>
       </div>
 
       {/* Preparation Counters / Kitchen Stations */}
@@ -698,7 +730,7 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
                 <td>{s.name}</td>
                 <td>
                   <span className={`badge ${s.sendToKds ? "badge-veg" : "badge-role"}`}>
-                    {s.sendToKds ? "KDS Display + Slip" : "Manual / Print Slip Only (No Kitchen KDS)"}
+                    {s.sendToKds ? r.kdsEnabled ? "Kitchen Display" : "Printed (display is off)" : "Manual / Print Slip Only (No Kitchen KDS)"}
                   </span>
                 </td>
                 <td style={{ display: "flex", gap: 6 }}>

@@ -1,6 +1,12 @@
 import React, { useMemo, useState } from "react";
 import { formatCurrency } from "@yam/domain-core";
-import type { CategoryConfig, MenuItemConfig, RestaurantWorkspace } from "../types";
+import { tableLabel } from "../billing";
+import {
+  isUrbanPiperConfigured,
+  type CategoryConfig,
+  type MenuItemConfig,
+  type RestaurantWorkspace,
+} from "../types";
 
 interface MenuManagerProps {
   workspace: RestaurantWorkspace;
@@ -20,12 +26,23 @@ const EMPTY_ITEM: MenuItemConfig = {
 };
 
 export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
+  const taxGroupEntries = Object.values(workspace.restaurant.taxProfile.taxGroups).filter(
+    (g) => g.id !== "MRP_EXEMPT",
+  );
+  // Start from the price type used last, so it is not picked again for every item
+  const lastTaxGroupId =
+    [...workspace.menuItems].reverse().find((m) => taxGroupEntries.some((g) => g.id === m.taxGroupId))
+      ?.taxGroupId ??
+    taxGroupEntries[0]?.id ??
+    "";
+  const showOnlinePrices = isUrbanPiperConfigured(workspace.restaurant);
+
   const [newCatName, setNewCatName] = useState("");
   const [editingSku, setEditingSku] = useState<string | null>(null);
   const [form, setForm] = useState<MenuItemConfig>({
     ...EMPTY_ITEM,
     categoryId: workspace.categories[0]?.id ?? "",
-    taxGroupId: Object.keys(workspace.restaurant.taxProfile.taxGroups)[0] ?? "",
+    taxGroupId: lastTaxGroupId,
   });
   const [error, setError] = useState<string | null>(null);
 
@@ -36,7 +53,6 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
   const [stationFilter, setStationFilter] = useState("ALL");
   const [mrpFilter, setMrpFilter] = useState<"ALL" | "MRP" | "TAXABLE">("ALL");
 
-  const taxGroupEntries = Object.values(workspace.restaurant.taxProfile.taxGroups);
   const fmt = (n: number) => formatCurrency(n, workspace.restaurant.taxProfile.currency);
 
   const stationOptions = useMemo(() => {
@@ -116,7 +132,15 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
 
   function startEdit(item: MenuItemConfig) {
     setEditingSku(item.sku);
-    setForm({ ...item, isMrp: Boolean(item.isMrp), prices: { ...item.prices } });
+    // Prices equal to the default go back to 0 ("same as default") so they follow a price change
+    const { DEFAULT, AC, SWIGGY, ZOMATO } = item.prices;
+    const own = (price: number) => (price === DEFAULT ? 0 : price);
+    setForm({
+      ...item,
+      isMrp: Boolean(item.isMrp),
+      taxGroupId: taxGroupEntries.some((g) => g.id === item.taxGroupId) ? item.taxGroupId : lastTaxGroupId,
+      prices: { DEFAULT, AC: own(AC), SWIGGY: own(SWIGGY), ZOMATO: own(ZOMATO) },
+    });
     setError(null);
   }
 
@@ -125,7 +149,7 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
     setForm({
       ...EMPTY_ITEM,
       categoryId: workspace.categories[0]?.id ?? "",
-      taxGroupId: taxGroupEntries[0]?.id ?? "",
+      taxGroupId: form.taxGroupId || lastTaxGroupId,
     });
     setError(null);
   }
@@ -177,7 +201,7 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
     // Safe check: block deletion if item is currently on an active running table
     const activeTablesWithItem = Object.values(workspace.tableOrders)
       .filter((order) => order.items.some((i) => i.sku === item.sku))
-      .map((order) => order.tableCode);
+      .map((order) => tableLabel(order) ?? order.channel);
 
     if (activeTablesWithItem.length > 0) {
       alert(
@@ -326,14 +350,15 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
               </select>
             </div>
             <div className="field">
-              <label>Tax / GST Slab</label>
+              <label>Price Type</label>
               <select
                 className="select"
                 value={form.taxGroupId}
                 disabled={Boolean(form.isMrp)}
                 onChange={(e) => setForm({ ...form, taxGroupId: e.target.value })}
               >
-                {taxGroupEntries.map((g) => (
+                {form.isMrp && <option value={form.taxGroupId}>MRP (no GST)</option>}
+                {!form.isMrp && taxGroupEntries.map((g) => (
                   <option key={g.id} value={g.id}>
                     {g.name}
                   </option>
@@ -392,32 +417,36 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
                 }
               />
             </div>
-            <div className="field">
-              <label>Swiggy Price (0 = same as Default)</label>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                step="0.01"
-                value={form.prices.SWIGGY}
-                onChange={(e) =>
-                  setForm({ ...form, prices: { ...form.prices, SWIGGY: Number(e.target.value) } })
-                }
-              />
-            </div>
-            <div className="field">
-              <label>Zomato Price (0 = same as Default)</label>
-              <input
-                className="input"
-                type="number"
-                min={0}
-                step="0.01"
-                value={form.prices.ZOMATO}
-                onChange={(e) =>
-                  setForm({ ...form, prices: { ...form.prices, ZOMATO: Number(e.target.value) } })
-                }
-              />
-            </div>
+            {showOnlinePrices && (
+              <>
+                <div className="field">
+                  <label>Swiggy Price (0 = same as Default)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={form.prices.SWIGGY}
+                    onChange={(e) =>
+                      setForm({ ...form, prices: { ...form.prices, SWIGGY: Number(e.target.value) } })
+                    }
+                  />
+                </div>
+                <div className="field">
+                  <label>Zomato Price (0 = same as Default)</label>
+                  <input
+                    className="input"
+                    type="number"
+                    min={0}
+                    step="0.01"
+                    value={form.prices.ZOMATO}
+                    onChange={(e) =>
+                      setForm({ ...form, prices: { ...form.prices, ZOMATO: Number(e.target.value) } })
+                    }
+                  />
+                </div>
+              </>
+            )}
           </div>
 
           <div>
@@ -534,8 +563,8 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
                 <th>Tax / MRP</th>
                 <th>Default</th>
                 <th>AC</th>
-                <th>Swiggy</th>
-                <th>Zomato</th>
+                {showOnlinePrices && <th>Swiggy</th>}
+                {showOnlinePrices && <th>Zomato</th>}
                 <th>Actions</th>
               </tr>
             </thead>
@@ -564,8 +593,8 @@ export function MenuManager({ workspace, onUpdate }: MenuManagerProps) {
                   </td>
                   <td>{fmt(m.prices.DEFAULT)}</td>
                   <td>{fmt(m.prices.AC)}</td>
-                  <td>{fmt(m.prices.SWIGGY)}</td>
-                  <td>{fmt(m.prices.ZOMATO)}</td>
+                  {showOnlinePrices && <td>{fmt(m.prices.SWIGGY)}</td>}
+                  {showOnlinePrices && <td>{fmt(m.prices.ZOMATO)}</td>}
                   <td style={{ display: "flex", gap: 6 }}>
                     <button className="btn btn-sm" onClick={() => startEdit(m)}>
                       Edit

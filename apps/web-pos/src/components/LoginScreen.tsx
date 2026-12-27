@@ -1,9 +1,10 @@
 import React, { useState } from "react";
 import { hashPassword } from "../storage";
-import type {
-  PlatformAdminAccount,
-  RestaurantWorkspace,
-  UserAccount,
+import {
+  SUPERADMIN_USERNAME,
+  type PlatformAdminAccount,
+  type RestaurantWorkspace,
+  type UserAccount,
 } from "../types";
 
 interface LoginScreenProps {
@@ -27,8 +28,22 @@ export function LoginScreen({
     const uname = username.trim().toLowerCase();
     const hashed = await hashPassword(password);
 
-    // Allow Platform Super-Admin to sign into any managed restaurant
-    if (
+    // Fixed superadmin login of this restaurant; it is never listed among the staff users
+    if (workspace.superAdminPasswordHash) {
+      if (uname === SUPERADMIN_USERNAME && hashed === workspace.superAdminPasswordHash) {
+        onLogin({
+          id: "restaurant-super-admin",
+          fullName: "Admin",
+          username: SUPERADMIN_USERNAME,
+          passwordHash: "",
+          pin: "0000",
+          role: "SUPER_ADMIN",
+          active: true,
+        });
+        return;
+      }
+    } else if (
+      // Restaurants onboarded before that existed: the platform login still works until a password is set
       platformAdmin &&
       platformAdmin.username.toLowerCase() === uname &&
       platformAdmin.passwordHash === hashed

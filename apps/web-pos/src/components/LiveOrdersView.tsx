@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import {
   formatCurrency,
+  formatLocalDateTime,
   renderAggregatorParcelSlip,
   renderKotSlip,
   type ThermalPaperWidth,
@@ -11,7 +12,7 @@ interface LiveOrdersViewProps {
   workspace: RestaurantWorkspace;
   paperWidth: ThermalPaperWidth;
   onUpdate: (updater: (prev: RestaurantWorkspace) => RestaurantWorkspace) => void;
-  onPrintSlip: (title: string, text: string) => void;
+  onPrintSlip: (title: string, pages: string[]) => void;
 }
 
 export function LiveOrdersView({
@@ -184,7 +185,7 @@ export function LiveOrdersView({
       const kotNum = nextKot++;
       kotNumbers.push(kotNum);
       const stationCfg = workspace.stations.find((s) => s.code === station);
-      const sendToKds = stationCfg ? stationCfg.sendToKds : true;
+      const sendToKds = workspace.restaurant.kdsEnabled && (stationCfg ? stationCfg.sendToKds : true);
 
       const kotText = renderKotSlip(
         {
@@ -238,11 +239,7 @@ export function LiveOrdersView({
 
     // 3. Print Parcel Bag Slip (+ any manual counter KOT slips)
     const parcelSlip = buildParcelSlipText(order, kotNumbers);
-    const combinedPrint =
-      manualKotSlips.length > 0
-        ? `${parcelSlip}\n\n${manualKotSlips.join("\n\n")}`
-        : parcelSlip;
-    onPrintSlip(`${order.channel} #${order.externalOrderId} — Parcel Bag Slip`, combinedPrint);
+    onPrintSlip(`${order.channel} #${order.externalOrderId} — Parcel Bag Slip`, [parcelSlip, ...manualKotSlips]);
   }
 
   async function handleReject(order: LiveOnlineOrder) {
@@ -584,7 +581,7 @@ export function LiveOrdersView({
               </div>
 
               <div className="muted" style={{ fontSize: 12 }}>
-                Received: {order.receivedAt.slice(0, 16).replace("T", " ")} • {order.customerName}
+                Received: {formatLocalDateTime(order.receivedAt)} • {order.customerName}
                 {order.customerPhone ? ` (${order.customerPhone})` : ""}
               </div>
 
@@ -649,7 +646,7 @@ export function LiveOrdersView({
                       onClick={() =>
                         onPrintSlip(
                           `${order.channel} #${order.externalOrderId} — Parcel Bag Slip`,
-                          buildParcelSlipText(order, order.kotNumbers),
+                          [buildParcelSlipText(order, order.kotNumbers)],
                         )
                       }
                     >
@@ -672,7 +669,7 @@ export function LiveOrdersView({
                       onClick={() =>
                         onPrintSlip(
                           `${order.channel} #${order.externalOrderId} — Parcel Bag Slip`,
-                          buildParcelSlipText(order, order.kotNumbers),
+                          [buildParcelSlipText(order, order.kotNumbers)],
                         )
                       }
                     >
