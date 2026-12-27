@@ -30,6 +30,28 @@ export function getBusinessDayWindow(
   };
 }
 
+/** Local "YYYY-MM-DD HH:mm" for an ISO timestamp (ISO strings themselves are UTC). */
+export function formatLocalDateTime(isoTimestamp: string): string {
+  const d = new Date(isoTimestamp);
+  if (Number.isNaN(d.getTime())) return isoTimestamp;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+/**
+ * Date part of the daily bill number, e.g. "26122026". Uses the business day, so a bill made at
+ * 1 AM continues the previous evening's series and matches that day's report.
+ */
+export function getBillDateCode(now: Date = new Date(), cutoffHour: number = 5): string {
+  const [y, m, d] = getBusinessDayWindow(now, cutoffHour).fromDate.split("-");
+  return `${d}${m}${y}`;
+}
+
+/** Daily bill number, e.g. "26122026-001". The sequence restarts at 001 every business day. */
+export function formatDailyBillNumber(dateCode: string, sequence: number): string {
+  return `${dateCode}-${String(sequence).padStart(3, "0")}`;
+}
+
 /**
  * Checks if an ISO timestamp falls within a local date+time range [from, to).
  */

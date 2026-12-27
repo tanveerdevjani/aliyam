@@ -1,5 +1,6 @@
-import { formatCurrency } from "../tax/engine.js";
+import { formatCurrency, getAddedTaxes } from "../tax/engine.js";
 import type { CurrencyConfig, TaxProfile } from "../tax/types.js";
+import { formatLocalDateTime } from "./business-day.js";
 import type { FinalizedBill, KotTicket, OrderCartItem, OrderType } from "./types.js";
 
 export type ThermalPaperWidth = "80mm" | "58mm";
@@ -19,6 +20,29 @@ function leftRight(left: string, right: string, cols: number): string {
   const l = left.length > maxLeft ? left.slice(0, maxLeft) : left;
   const spaces = Math.max(1, cols - l.length - right.length);
   return `${l}${" ".repeat(spaces)}${right}`;
+}
+
+function wrapText(text: string, cols: number): string[] {
+  const out: string[] = [];
+  for (const raw of text.split("\n")) {
+    let line = "";
+    for (let word of raw.trim().split(/\s+/)) {
+      while (word.length > cols) {
+        if (line) out.push(line);
+        out.push(word.slice(0, cols));
+        word = word.slice(cols);
+        line = "";
+      }
+      if (line && line.length + 1 + word.length > cols) {
+        out.push(line);
+        line = word;
+      } else {
+        line = line ? `${line} ${word}` : word;
+      }
+    }
+    if (line) out.push(line);
+  }
+  return out;
 }
 
 /**
@@ -75,7 +99,7 @@ export function renderKotSlip(kot: KotTicket, width: ThermalPaperWidth = "80mm")
     : `${kot.orderType}${kot.tableCode ? ` (${kot.tableCode})` : ""}`;
   const lines: string[] = [
     centerLine(`*** KOT #${kot.kotNumber} [${kot.station}] ***`, cols),
-    leftRight(`Type: ${typeLabel}`, kot.createdAt.slice(11, 16), cols),
+    leftRight(`Type: ${typeLabel}`, formatLocalDateTime(kot.createdAt).slice(11), cols),
     divider,
   ];
 
@@ -120,8 +144,13 @@ export function renderThermalReceipt(params: {
     lines.push(centerLine(`FSSAI: ${taxProfile.fssaiNumber}`, cols));
   }
 
-  const docTitle =
-    calc.documentType === "BILL_OF_SUPPLY"
+  const addedTaxes = getAddedTaxes(calc);
+  // Every price already contains its GST (or is MRP): print items and one total, nothing about tax.
+  const singleTotal = calc.documentType === "TAX_INVOICE" && addedTaxes.length === 0;
+
+  const docTitle = singleTotal
+    ? "BILL"
+    : calc.documentType === "BILL_OF_SUPPLY"
       ? "BILL OF SUPPLY"
       : calc.documentType === "TAX_INVOICE"
         ? "TAX INVOICE"
@@ -136,7 +165,7 @@ export function renderThermalReceipt(params: {
   }
   lines.push(divider);
 
-  lines.push(leftRight(`Bill: ${bill.billNumber}`, bill.issuedAt.slice(0, 10), cols));
+  lines.push(leftRight(`Bill: ${bill.billNumber}`, formatLocalDateTime(bill.issuedAt), cols));
   lines.push(
     leftRight(
       `${bill.orderType}${bill.tableCode ? ` / ${bill.tableCode}` : ""}`,
@@ -149,27 +178,27 @@ export function renderThermalReceipt(params: {
   lines.push(divider);
 
   for (const line of calc.lines) {
-    lines.push(leftRight(`${line.itemName}`, fmt(line.lineTotal), cols));
-    const detail = `  ${line.quantity} x ${fmt(line.unitPrice)}${line.hsnOrSac ? ` [SAC:${line.hsnOrSac}]` : ""}`;
+    lines.push(leftRight(`${line.itemName}`, fmt(line.grossAmount), cols));
+    const detail = `  ${line.quantity} x ${fmt(line.unitPrice)}${line.hsnOrSac && !singleTotal ? ` [SAC:${line.hsnOrSac}]` : ""}`;
     lines.push(detail);
   }
 
   lines.push(divider);
-  lines.push(leftRight("Subtotal", fmt(calc.subtotal), cols));
+  if (!singleTotal) lines.push(leftRight("Subtotal", fmt(calc.subtotal), cols));
   if (calc.totalDiscount > 0) {
     lines.push(leftRight("Discount", `-${fmt(calc.totalDiscount)}`, cols));
   }
   if (calc.serviceCharge > 0) {
     lines.push(leftRight("Service Charge", fmt(calc.serviceCharge), cols));
   }
-  for (const tax of calc.taxBreakdown) {
+  for (const tax of addedTaxes) {
     lines.push(leftRight(`${tax.name} (${tax.ratePercent}%)`, fmt(tax.amount), cols));
   }
-  if (calc.roundOff !== 0) {
+  if (calc.roundOff !== 0 && !singleTotal) {
     lines.push(leftRight("Round Off", fmt(calc.roundOff), cols));
   }
-  lines.push(divider);
-  lines.push(leftRight("GRAND TOTAL", fmt(calc.grandTotal), cols));
+  if (!singleTotal || calc.totalDiscount > 0 || calc.serviceCharge > 0) lines.push(divider);
+  lines.push(leftRight(singleTotal ? "TOTAL" : "GRAND TOTAL", fmt(calc.grandTotal), cols));
   lines.push(divider);
 
   for (const p of bill.payments) {
@@ -190,6 +219,14 @@ export function renderThermalReceipt(params: {
     lines.push(`Phone: ${bill.creditCustomer.phone}`);
   }
 
+  if (bill.delivery) {
+    lines.push(divider);
+    lines.push("DELIVER TO:");
+    if (bill.delivery.name) lines.push(...wrapText(bill.delivery.name, cols));
+    lines.push(`Phone: ${bill.delivery.phone}`);
+    lines.push(...wrapText(bill.delivery.address, cols));
+  }
+
   if (params.footerLines && params.footerLines.length > 0) {
     lines.push(divider);
     for (const f of params.footerLines) {
@@ -198,6 +235,29 @@ export function renderThermalReceipt(params: {
   }
 
   return lines.join("\n");
+}
+
+/** Item slip for manually entered Swiggy/Zomato orders: order ID and quantities, never prices. */
+export function renderAggregatorItemSlip(params: {
+  restaurantName: string;
+  channel: string;
+  externalOrderId: string;
+  issuedAt: string;
+  items: Array<{ name: string; quantity: number }>;
+  width?: ThermalPaperWidth;
+}): string {
+  const cols = getColumns(params.width ?? "80mm");
+  const divider = "-".repeat(cols);
+  return [
+    centerLine(params.restaurantName.toUpperCase(), cols),
+    divider,
+    centerLine(`${params.channel} ORDER`, cols),
+    centerLine(`#${params.externalOrderId}`, cols),
+    centerLine(formatLocalDateTime(params.issuedAt), cols),
+    divider,
+    ...params.items.map((i) => leftRight(i.name, `x ${i.quantity}`, cols)),
+    divider,
+  ].join("\n");
 }
 
 /**

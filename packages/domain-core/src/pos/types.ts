@@ -111,6 +111,9 @@ export type DefaultExpenseCategory =
   | "NEW_PRODUCT"
   | "STAFF_SALARY"
   | "STAFF_ADVANCE"
+  | "STAFF_INCENTIVE"
+  | "STAFF_TARGET_BONUS"
+  | "STAFF_FESTIVAL_BONUS"
   | "OTHER";
 
 /** Built-in category key or custom category ID/name added by the restaurant */
@@ -130,6 +133,9 @@ export const EXPENSE_CATEGORY_LABELS: Record<DefaultExpenseCategory, string> = {
   NEW_PRODUCT: "New Product / Equipment",
   STAFF_SALARY: "Staff Salary",
   STAFF_ADVANCE: "Staff Advance Payment",
+  STAFF_INCENTIVE: "Staff Incentive",
+  STAFF_TARGET_BONUS: "Daily Sales Target Bonus",
+  STAFF_FESTIVAL_BONUS: "Festival / Occasion Bonus",
   OTHER: "Other Expense",
 };
 
@@ -203,6 +209,14 @@ export interface FinalizedBill {
   creditCustomer?: CreditCustomerInfo;
   creditStatus?: "PENDING" | "PARTIAL" | "SETTLED";
   creditPaidAmount?: number;
+  /** Printed on delivery bills so the rider can reach the customer */
+  delivery?: DeliveryInfo;
+}
+
+export interface DeliveryInfo {
+  name: string;
+  phone: string;
+  address: string;
 }
 
 export interface CashShift {

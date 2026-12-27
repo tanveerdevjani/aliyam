@@ -132,6 +132,25 @@ function computeTaxesForAmount(
   };
 }
 
+/**
+ * Taxes charged on top of the menu price. Tax already contained in inclusive prices is left out,
+ * so these are the only tax rows a customer-facing bill should show.
+ */
+export function getAddedTaxes(calc: BillCalculationResult): TaxComponentAmount[] {
+  const map = new Map<string, TaxComponentAmount>();
+  for (const line of calc.lines) {
+    const net = line.grossAmount - line.discountAmount;
+    if (line.lineTotal - net <= 0.005) continue;
+    for (const t of line.taxes) {
+      const key = `${t.code}:${t.ratePercent}`;
+      const existing = map.get(key);
+      if (existing) existing.amount = roundTo(existing.amount + t.amount, 2);
+      else map.set(key, { ...t });
+    }
+  }
+  return Array.from(map.values());
+}
+
 export function calculateBill(
   input: BillCalculationInput,
   profile: TaxProfile,

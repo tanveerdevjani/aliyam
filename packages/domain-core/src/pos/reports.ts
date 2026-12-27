@@ -19,11 +19,17 @@ export interface UpiAccountSummary {
 
 export interface ZReportSummary {
   totalBills: number;
+  /** Swiggy/Zomato orders: counted, but their value is never part of any amount below */
+  aggregatorOrders: number;
   voidedBills: number;
   grossSales: number;
   totalDiscounts: number;
   netTaxableSales: number;
   totalTaxCollected: number;
+  /** Value (before GST) of items GST is payable on */
+  gstTaxableSales: number;
+  /** Items sold with no GST payable, e.g. MRP water bottles and cold drinks */
+  nonGstSales: number;
   grandTotalCollected: number;
   paymentBreakdown: Record<PaymentMethod, number>;
   upiAccountBreakdown: UpiAccountSummary[];
@@ -76,6 +82,9 @@ export function generateZReport(
   const stationMap = new Map<string, { station: string; itemQty: number; revenue: number }>();
   const counterMap = new Map<string, { counterId: string; billCount: number; revenue: number }>();
 
+  let aggregatorOrders = 0;
+  let gstTaxableSales = 0;
+  let nonGstSales = 0;
   let totalBills = 0;
   let voidedBills = 0;
   let grossSales = 0;
@@ -117,6 +126,21 @@ export function generateZReport(
     }
 
     totalBills += 1;
+
+    if (bill.payments.length > 0 && bill.payments.every((p) => p.method === "AGGREGATOR_SETTLEMENT")) {
+      aggregatorOrders += 1;
+      for (const line of bill.calculation.lines) {
+        const item = itemMap.get(line.itemName);
+        if (item) item.quantity += line.quantity;
+        else itemMap.set(line.itemName, { itemName: line.itemName, quantity: line.quantity, revenue: 0 });
+        const station = (line.kitchenStation || "MAIN").toUpperCase();
+        const st = stationMap.get(station);
+        if (st) st.itemQty += line.quantity;
+        else stationMap.set(station, { station, itemQty: line.quantity, revenue: 0 });
+      }
+      continue;
+    }
+
     grossSales = round2(grossSales + bill.calculation.subtotal);
     totalDiscounts = round2(totalDiscounts + bill.calculation.totalDiscount);
     netTaxableSales = round2(netTaxableSales + bill.calculation.taxableValue);
@@ -161,6 +185,9 @@ export function generateZReport(
     }
 
     for (const line of bill.calculation.lines) {
+      if (line.taxAmount > 0) gstTaxableSales = round2(gstTaxableSales + line.taxableValue);
+      else nonGstSales = round2(nonGstSales + line.taxableValue);
+
       const existing = itemMap.get(line.itemName);
       if (existing) {
         existing.quantity += line.quantity;
@@ -210,11 +237,14 @@ export function generateZReport(
 
   return {
     totalBills,
+    aggregatorOrders,
     voidedBills,
     grossSales,
     totalDiscounts,
     netTaxableSales,
     totalTaxCollected,
+    gstTaxableSales,
+    nonGstSales,
     grandTotalCollected,
     paymentBreakdown,
     upiAccountBreakdown,

@@ -29,6 +29,16 @@ export function createIndiaGstRegularPreset(options?: {
           { code: "SGST", name: "SGST", ratePercent: 2.5 },
         ],
       },
+      GST_5_INCL: {
+        id: "GST_5_INCL",
+        name: "GST included in price",
+        pricingMode: "INCLUSIVE",
+        hsnOrSac: "996331",
+        components: [
+          { code: "CGST", name: "CGST", ratePercent: 2.5 },
+          { code: "SGST", name: "SGST", ratePercent: 2.5 },
+        ],
+      },
       GST_18: {
         id: "GST_18",
         name: "GST 18%",
