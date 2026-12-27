@@ -1,4 +1,4 @@
-# ALIYAM Tech: company website (/) and ALIYAM POS (/pos/...)
+# ALIYAM Tech: company website (/), ALIYAM POS (/pos/...) and client apps (/apps/...)
 # Caddy obtains and renews HTTPS certificates automatically once DNS points to this VM.
 #
 # One-time setup on the VM: add this line to /etc/caddy/Caddyfile (it does not change frutara.in):
@@ -32,6 +32,21 @@ aliyamtechnologies.in, www.aliyamtechnologies.in {
 
 	handle_path /pos/* {
 		root * /var/www/pos/apps/web-pos/dist
+		try_files {path} /index.html
+		file_server
+	}
+
+	# ANF Industries: LED PCB production requests
+	handle /apps/anfindustries/api/* {
+		reverse_proxy 127.0.0.1:4000
+	}
+
+	handle /apps/anfindustries {
+		redir /apps/anfindustries/ 301
+	}
+
+	handle_path /apps/anfindustries/* {
+		root * /var/www/pos/apps/anf-industries/dist
 		try_files {path} /index.html
 		file_server
 	}

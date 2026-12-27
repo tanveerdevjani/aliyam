@@ -2,7 +2,8 @@
 //   http://localhost:8080/                  -> company site (apps/company-site)
 //   http://localhost:8080/pos/superadmin    -> POS app (apps/web-pos/dist)
 //   http://localhost:8080/pos/<slug>        -> POS app (tenant route)
-//   /pos/<slug>/api/*, /pos/<slug>/config, /webhooks/* -> cloud-api on port 4000
+//   http://localhost:8080/apps/anfindustries/ -> ANF Industries app (apps/anf-industries/dist)
+//   /apps/anfindustries/api/*, /pos/<slug>/api/*, /pos/<slug>/config, /webhooks/* -> cloud-api on port 4000
 //
 // Usage: npm run build (once), then: npm run preview:local
 
@@ -15,6 +16,7 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(here, "..");
 const companyDir = path.join(root, "apps", "company-site");
 const posDir = path.join(root, "apps", "web-pos", "dist");
+const anfDir = path.join(root, "apps", "anf-industries", "dist");
 const PREVIEW_PORT = Number(process.env.PREVIEW_PORT ?? 8080);
 const API_PORT = Number(process.env.API_PORT ?? 4000);
 
@@ -68,7 +70,7 @@ function proxyToApi(req, res) {
 const server = http.createServer((req, res) => {
   const { pathname } = new URL(req.url ?? "/", "http://localhost");
 
-  if (pathname.startsWith("/api/") || pathname.startsWith("/webhooks/") || /^\/pos\/[^/]+\/(api|config)/.test(pathname)) {
+  if (pathname.startsWith("/api/") || pathname.startsWith("/webhooks/") || pathname.startsWith("/apps/anfindustries/api/") || /^\/pos\/[^/]+\/(api|config)/.test(pathname)) {
     return proxyToApi(req, res);
   }
 
@@ -82,12 +84,21 @@ const server = http.createServer((req, res) => {
     return serveSpa(res, posDir, rel);
   }
 
+  if (pathname === "/apps/anfindustries") {
+    res.writeHead(301, { Location: "/apps/anfindustries/" });
+    return res.end();
+  }
+
+  if (pathname.startsWith("/apps/anfindustries/")) {
+    return serveSpa(res, anfDir, decodeURIComponent(pathname.slice("/apps/anfindustries/".length)));
+  }
+
   const rel = decodeURIComponent(pathname.slice(1));
   return serveSpa(res, companyDir, rel);
 });
 
-if (!fs.existsSync(path.join(posDir, "index.html"))) {
-  console.error("POS build not found. Run `npm run build` first.");
+if (!fs.existsSync(path.join(posDir, "index.html")) || !fs.existsSync(path.join(anfDir, "index.html"))) {
+  console.error("POS or ANF build not found. Run `npm run build` first.");
   process.exit(1);
 }
 
@@ -105,5 +116,6 @@ server.listen(PREVIEW_PORT, "127.0.0.1", () => {
   console.log(`Company site : http://localhost:${PREVIEW_PORT}/`);
   console.log(`Super Admin  : http://localhost:${PREVIEW_PORT}/pos/superadmin`);
   console.log(`Restaurant   : http://localhost:${PREVIEW_PORT}/pos/<slug>`);
+  console.log(`ANF          : http://localhost:${PREVIEW_PORT}/apps/anfindustries/`);
   console.log(`cloud-api    : http://127.0.0.1:${API_PORT}`);
 });
