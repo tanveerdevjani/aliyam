@@ -5,21 +5,44 @@ import type { FinalizedBill, KotTicket, OrderCartItem, OrderType } from "./types
 
 export type ThermalPaperWidth = "80mm" | "58mm";
 
-function getColumns(width: ThermalPaperWidth): number {
-  return width === "80mm" ? 48 : 32;
+/** Print size chosen in Settings. Bigger letters mean fewer characters per line. */
+export type PrintSize = "SMALL" | "NORMAL" | "LARGE" | "XLARGE";
+
+/** A paper width at normal size, or the exact number of characters per line. */
+export type SlipWidth = ThermalPaperWidth | number;
+
+const SLIP_COLUMNS: Record<ThermalPaperWidth, Record<PrintSize, number>> = {
+  "80mm": { SMALL: 56, NORMAL: 48, LARGE: 38, XLARGE: 30 },
+  "58mm": { SMALL: 40, NORMAL: 32, LARGE: 26, XLARGE: 22 },
+};
+
+export function getSlipColumns(paper: ThermalPaperWidth, size: PrintSize): number {
+  return SLIP_COLUMNS[paper][size];
 }
 
+function getColumns(width: SlipWidth): number {
+  return typeof width === "number" ? width : getSlipColumns(width, "NORMAL");
+}
+
+/** Long text continues on the next line; nothing is ever cut off. */
 function centerLine(text: string, cols: number): string {
-  const trimmed = text.slice(0, cols);
-  const pad = Math.max(0, Math.floor((cols - trimmed.length) / 2));
-  return " ".repeat(pad) + trimmed;
+  if (text.length <= cols) return " ".repeat(Math.floor((cols - text.length) / 2)) + text;
+  return wrapText(text, cols)
+    .map((l) => centerLine(l, cols))
+    .join("\n");
 }
 
 function leftRight(left: string, right: string, cols: number): string {
-  const maxLeft = Math.max(1, cols - right.length - 1);
-  const l = left.length > maxLeft ? left.slice(0, maxLeft) : left;
-  const spaces = Math.max(1, cols - l.length - right.length);
-  return `${l}${" ".repeat(spaces)}${right}`;
+  if (left.length + 1 + right.length <= cols) {
+    return `${left}${" ".repeat(cols - left.length - right.length)}${right}`;
+  }
+  const room = cols - right.length - 1;
+  // Too narrow to sit side by side without splitting a word: the right part gets its own line
+  if (left.split(/\s+/).some((word) => word.length > room)) {
+    return [...wrapText(left, cols), " ".repeat(Math.max(0, cols - right.length)) + right].join("\n");
+  }
+  const [first, ...rest] = wrapText(left, room);
+  return [`${first}${" ".repeat(Math.max(1, cols - first.length - right.length))}${right}`, ...rest].join("\n");
 }
 
 function wrapText(text: string, cols: number): string[] {
@@ -91,7 +114,7 @@ export function buildDeltaKots(params: {
 /**
  * Renders an 80mm or 58mm thermal KOT slip.
  */
-export function renderKotSlip(kot: KotTicket, width: ThermalPaperWidth = "80mm"): string {
+export function renderKotSlip(kot: KotTicket, width: SlipWidth = "80mm"): string {
   const cols = getColumns(width);
   const divider = "-".repeat(cols);
   const typeLabel = kot.channel
@@ -107,7 +130,7 @@ export function renderKotSlip(kot: KotTicket, width: ThermalPaperWidth = "80mm")
     const prefix = item.deltaQty > 0 ? `+${item.deltaQty}` : `${item.deltaQty} (CANCEL)`;
     lines.push(leftRight(item.name, prefix, cols));
     if (item.kitchenNote) {
-      lines.push(`  Note: ${item.kitchenNote}`);
+      lines.push(...wrapText(`Note: ${item.kitchenNote}`, cols - 2).map((l) => `  ${l}`));
     }
   }
 
@@ -124,7 +147,9 @@ export function renderThermalReceipt(params: {
   headerLines?: string[];
   footerLines?: string[];
   taxProfile: TaxProfile;
-  width?: ThermalPaperWidth;
+  width?: SlipWidth;
+  /** Print the date without the time */
+  hideTime?: boolean;
 }): string {
   const cols = getColumns(params.width ?? "80mm");
   const divider = "-".repeat(cols);
@@ -165,7 +190,8 @@ export function renderThermalReceipt(params: {
   }
   lines.push(divider);
 
-  lines.push(leftRight(`Bill: ${bill.billNumber}`, formatLocalDateTime(bill.issuedAt), cols));
+  const issued = formatLocalDateTime(bill.issuedAt);
+  lines.push(leftRight(`Bill: ${bill.billNumber}`, params.hideTime ? issued.slice(0, 10) : issued, cols));
   lines.push(
     leftRight(
       `${bill.orderType}${bill.tableCode ? ` / ${bill.tableCode}` : ""}`,
@@ -180,7 +206,7 @@ export function renderThermalReceipt(params: {
   for (const line of calc.lines) {
     lines.push(leftRight(`${line.itemName}`, fmt(line.grossAmount), cols));
     const detail = `  ${line.quantity} x ${fmt(line.unitPrice)}${line.hsnOrSac && !singleTotal ? ` [SAC:${line.hsnOrSac}]` : ""}`;
-    lines.push(detail);
+    lines.push(...(detail.length > cols ? wrapText(detail, cols) : [detail]));
   }
 
   lines.push(divider);
@@ -202,12 +228,8 @@ export function renderThermalReceipt(params: {
   lines.push(divider);
 
   for (const p of bill.payments) {
-    if (p.method === "UPI" && p.upiAlias) {
-      lines.push(leftRight(`Paid (UPI - ${p.upiAlias})`, fmt(p.amount), cols));
-      if (p.upiId) {
-        lines.push(`  UPI ID: ${p.upiId}${p.upiProvider ? ` (${p.upiProvider})` : ""}`);
-      }
-    } else if (p.method === "CREDIT_TAB") {
+    // The receiving UPI account stays in the reports and is never printed for the customer
+    if (p.method === "CREDIT_TAB") {
       lines.push(leftRight("CREDIT (PENDING)", fmt(p.amount), cols));
     } else {
       lines.push(leftRight(`Paid (${p.method})`, fmt(p.amount), cols));
@@ -223,7 +245,7 @@ export function renderThermalReceipt(params: {
     lines.push(divider);
     lines.push("DELIVER TO:");
     if (bill.delivery.name) lines.push(...wrapText(bill.delivery.name, cols));
-    lines.push(`Phone: ${bill.delivery.phone}`);
+    if (bill.delivery.phone) lines.push(`Phone: ${bill.delivery.phone}`);
     lines.push(...wrapText(bill.delivery.address, cols));
   }
 
@@ -244,7 +266,8 @@ export function renderAggregatorItemSlip(params: {
   externalOrderId: string;
   issuedAt: string;
   items: Array<{ name: string; quantity: number }>;
-  width?: ThermalPaperWidth;
+  width?: SlipWidth;
+  hideTime?: boolean;
 }): string {
   const cols = getColumns(params.width ?? "80mm");
   const divider = "-".repeat(cols);
@@ -253,7 +276,7 @@ export function renderAggregatorItemSlip(params: {
     divider,
     centerLine(`${params.channel} ORDER`, cols),
     centerLine(`#${params.externalOrderId}`, cols),
-    centerLine(formatLocalDateTime(params.issuedAt), cols),
+    centerLine(formatLocalDateTime(params.issuedAt).slice(0, params.hideTime ? 10 : undefined), cols),
     divider,
     ...params.items.map((i) => leftRight(i.name, `x ${i.quantity}`, cols)),
     divider,
@@ -273,6 +296,7 @@ export function renderAggregatorParcelSlip(params: {
   externalOrderId: string;
   kotNumbers?: number[];
   receivedAt: string;
+  hideTime?: boolean;
   customerName?: string;
   customerPhone?: string;
   instructions?: string;
@@ -281,7 +305,7 @@ export function renderAggregatorParcelSlip(params: {
   packagingCharge?: number;
   grandTotal: number;
   currency?: CurrencyConfig;
-  width?: ThermalPaperWidth;
+  width?: SlipWidth;
 }): string {
   const cols = getColumns(params.width ?? "80mm");
   const divider = "-".repeat(cols);
@@ -312,7 +336,7 @@ export function renderAggregatorParcelSlip(params: {
   if (params.kotNumbers && params.kotNumbers.length > 0) {
     lines.push(centerLine(`KOT: #${params.kotNumbers.join(", #")}`, cols));
   }
-  lines.push(leftRight("Date/Time:", params.receivedAt.slice(0, 16).replace("T", " "), cols));
+  lines.push(leftRight("Date/Time:", formatLocalDateTime(params.receivedAt).slice(0, params.hideTime ? 10 : undefined), cols));
   lines.push(eqDivider);
 
   for (const item of params.items) {
