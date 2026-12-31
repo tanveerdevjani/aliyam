@@ -250,7 +250,7 @@ body {
 /* Slips waiting for a printer */
 .print-waiting {
   position: fixed;
-  left: 16px;
+  right: 16px;
   bottom: 16px;
   z-index: 60;
   max-width: 420px;
