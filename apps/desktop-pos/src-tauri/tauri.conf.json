@@ -31,6 +31,9 @@
       "../../web-pos/public/downloads/AliyamPrintHelper.exe": "AliyamPrintHelper.exe"
     },
     "targets": ["nsis", "msi"],
+    "windows": {
+      "webviewInstallMode": { "type": "offlineInstaller", "silent": true }
+    },
     "publisher": "ALIYAM Tech",
     "copyright": "ALIYAM Tech",
     "category": "Business",
