@@ -8,9 +8,9 @@ import {
   getBusinessDayWindow,
   isWithinDateTimeRange,
   validateTenantSlug,
-  type ThermalPaperWidth,
 } from "@yam/domain-core";
-import { renderBillText, type PrintSlip } from "./billing";
+import { askReason, billPage, describeItems } from "./billing";
+import { printSlip, type PrintPage, type PrintSlip } from "./printing";
 import { BillingView } from "./components/BillingView";
 import { CreditLedgerView } from "./components/CreditLedgerView";
 import { DashboardView } from "./components/DashboardView";
@@ -19,9 +19,11 @@ import { KdsView } from "./components/KdsView";
 import { LiveOrdersView } from "./components/LiveOrdersView";
 import { LoginScreen } from "./components/LoginScreen";
 import { MenuManager } from "./components/MenuManager";
+import { PrintWaitingNotice } from "./components/PrintWaitingNotice";
 import { SettingsManager } from "./components/SettingsManager";
 import { StaffManager } from "./components/StaffManager";
 import { SuperAdminPortal } from "./components/SuperAdminPortal";
+import { TablesSettings } from "./components/TablesSettings";
 import { clearPlatform, loadPlatform, normalizeWorkspace, savePlatform } from "./storage";
 import {
   deleteWorkspaceFromCloud,
@@ -33,6 +35,7 @@ import {
 } from "./cloudSync";
 import {
   channelOrderKey,
+  getCapabilities,
   isAggregator,
   isUrbanPiperConfigured,
   ROLE_MATRIX,
@@ -82,6 +85,8 @@ type TabKey =
   | "reports"
   | "settings";
 
+type AuditFilter = "ALL" | "AUDIT" | "VOIDED" | "EDITED" | "CANCELLED";
+
 export function App() {
   const [platform, setPlatform] = useState<PlatformState>(() => loadPlatform());
   const [activeSlug, setActiveSlug] = useState<string | null>(() => getInitialTenantSlug());
@@ -106,15 +111,21 @@ export function App() {
   const [counterCode, setCounterCode] = useState<string>("C1");
   // Order to open when jumping to billing after an owner reopens a bill
   const [reopenedOrderKey, setReopenedOrderKey] = useState<string | null>(null);
-  const [paperWidth, setPaperWidth] = useState<ThermalPaperWidth>("80mm");
-  const [previewSlip, setPreviewSlip] = useState<PrintSlip | null>(null);
+  // Goes up with every click on Billing POS, which brings back the tables
+  const [billingVisit, setBillingVisit] = useState(0);
+  const [auditFilter, setAuditFilter] = useState<AuditFilter>("ALL");
 
-  // Every slip prints as soon as it is created; the preview stays open for a reprint.
+  // Slips go straight to the printer. Only a device without one set up uses the browser's print window.
+  const [browserPages, setBrowserPages] = useState<PrintPage[] | null>(null);
   useEffect(() => {
-    if (!previewSlip) return;
-    const timer = window.setTimeout(() => window.print(), 150);
+    if (!browserPages) return;
+    const timer = window.setTimeout(() => window.print(), 100);
     return () => window.clearTimeout(timer);
-  }, [previewSlip]);
+  }, [browserPages]);
+
+  function handlePrint(slip: PrintSlip) {
+    void printSlip(slip, setBrowserPages);
+  }
 
   // Reports Date + Time + Outlet filter (defaults to 05:00 AM -> next day 05:00 AM business day)
   const initialBizDay = getBusinessDayWindow(new Date(), 5);
@@ -161,28 +172,47 @@ export function App() {
   const pendingAdminRef = useRef<boolean>(initialPending.admin);
   const latestPlatformRef = useRef<PlatformState>(platform);
   latestPlatformRef.current = platform;
+  // Goes up with every local change, so an older copy from the cloud never replaces it
+  const editVersionRef = useRef(0);
+  const flushingRef = useRef(false);
 
+  /** One upload at a time; changes made during an upload go out right after it. */
   async function flushCloudQueue() {
-    if (IS_DESKTOP) return;
+    if (IS_DESKTOP || flushingRef.current) return;
+    flushingRef.current = true;
+    try {
+      let version: number;
+      let allOk: boolean;
+      do {
+        version = editVersionRef.current;
+        allOk = await pushPending();
+      } while (allOk && version !== editVersionRef.current);
+    } finally {
+      flushingRef.current = false;
+    }
+  }
+
+  async function pushPending(): Promise<boolean> {
     setSyncStatus("SYNCING");
     let allOk = true;
     const latest = latestPlatformRef.current;
 
     if (pendingAdminRef.current) {
       const ok = await pushPlatformAdminToCloud(latest.platformAdmin);
-      if (ok) pendingAdminRef.current = false;
-      else allOk = false;
+      if (!ok) allOk = false;
+      else if (latestPlatformRef.current.platformAdmin === latest.platformAdmin) pendingAdminRef.current = false;
     }
 
     for (const slug of Array.from(pendingSlugsRef.current)) {
       const ws = latest.restaurants[slug];
       const ok = ws ? await pushWorkspaceToCloud(slug, ws) : await deleteWorkspaceFromCloud(slug);
-      if (ok) pendingSlugsRef.current.delete(slug);
-      else allOk = false;
+      if (!ok) allOk = false;
+      else if (latestPlatformRef.current.restaurants[slug] === ws) pendingSlugsRef.current.delete(slug);
     }
 
     savePendingSync();
     setSyncStatus(allOk ? "SYNCED" : "OFFLINE_PENDING");
+    return allOk;
   }
 
   // Initial cloud hydration + periodic live pull (for owner mobile / multi-device)
@@ -196,12 +226,14 @@ export function App() {
         await flushCloudQueue();
         return;
       }
+      const version = editVersionRef.current;
       if (activeSlug) {
         const remote = await fetchWorkspaceFromCloud(activeSlug);
         if (cancelled || !remote) {
           if (!cancelled) setSyncStatus("OFFLINE_PENDING");
           return;
         }
+        if (version !== editVersionRef.current) return;
         setPlatform((prev) => {
           const nextRestaurants = { ...prev.restaurants };
           if (remote.workspace) nextRestaurants[activeSlug] = normalizeWorkspace(remote.workspace);
@@ -219,6 +251,7 @@ export function App() {
           if (!cancelled) setSyncStatus("OFFLINE_PENDING");
           return;
         }
+        if (version !== editVersionRef.current) return;
         setPlatform((prev) => {
           const next: PlatformState = {
             platformAdmin: remote.platformAdmin ?? prev.platformAdmin,
@@ -255,6 +288,7 @@ export function App() {
       const next = updater(prev);
       savePlatform(next);
       latestPlatformRef.current = next;
+      editVersionRef.current += 1;
 
       if (!IS_DESKTOP) {
         if (next.platformAdmin !== prev.platformAdmin) {
@@ -373,6 +407,43 @@ export function App() {
     );
   }, [workspace, canViewAllOutlets, reportOutletScope, clientOutlets, fromDate, fromTime, toDate, toTime]);
 
+  // Bills reopened for a change and not settled again yet are missing from the list above
+  const openEditedBills: ExtendedBill[] = useMemo(() => {
+    if (!workspace) return [];
+    const outlets = canViewAllOutlets && reportOutletScope === "ALL_CLIENT_OUTLETS" ? clientOutlets : [workspace];
+    return outlets
+      .flatMap((o) => Object.values(o.tableOrders))
+      .flatMap((o) => (o.pendingBill?.editLog?.length ? [o.pendingBill] : []))
+      .filter((b) => isWithinDateTimeRange(b.issuedAt, fromDate, fromTime, toDate, toTime));
+  }, [workspace, canViewAllOutlets, reportOutletScope, clientOutlets, fromDate, fromTime, toDate, toTime]);
+
+  const filteredCancelledOrders = useMemo(() => {
+    if (!workspace) return [];
+    const source =
+      canViewAllOutlets && reportOutletScope === "ALL_CLIENT_OUTLETS"
+        ? clientOutlets.flatMap((o) => o.cancelledOrders)
+        : workspace.cancelledOrders;
+    return source.filter((c) => isWithinDateTimeRange(c.at, fromDate, fromTime, toDate, toTime));
+  }, [workspace, canViewAllOutlets, reportOutletScope, clientOutlets, fromDate, fromTime, toDate, toTime]);
+
+  const isVoided = (b: ExtendedBill) => b.status === "VOIDED";
+  const isEdited = (b: ExtendedBill) => Boolean(b.editLog?.length);
+  const auditCounts = {
+    VOIDED: filteredReportBills.filter(isVoided).length,
+    EDITED: filteredReportBills.filter(isEdited).length + openEditedBills.length,
+    CANCELLED: filteredCancelledOrders.length,
+  };
+  const shownBills: ExtendedBill[] =
+    auditFilter === "ALL"
+      ? filteredReportBills
+      : auditFilter === "VOIDED"
+        ? filteredReportBills.filter(isVoided)
+        : auditFilter === "EDITED"
+          ? [...openEditedBills, ...filteredReportBills.filter(isEdited)]
+          : auditFilter === "AUDIT"
+            ? [...openEditedBills, ...filteredReportBills.filter((b) => isVoided(b) || isEdited(b))]
+            : [];
+
   const zReport = useMemo(
     () => generateZReport(filteredReportBills, filteredReportSettlements),
     [filteredReportBills, filteredReportSettlements],
@@ -444,7 +515,8 @@ export function App() {
           setFromTime(w.fromTime);
           setToDate(w.toDate);
           setToTime(w.toTime);
-          const caps = ROLE_MATRIX[user.role];
+          const caps = getCapabilities(workspace, user.role);
+          setAuditFilter("ALL");
           if (caps.canViewDashboard) setTab("dashboard");
           else if (caps.canBill) setTab("billing");
           else if (caps.canUseKds) setTab("kds");
@@ -454,7 +526,7 @@ export function App() {
     );
   }
 
-  const caps = ROLE_MATRIX[currentUser.role];
+  const caps = getCapabilities(workspace, currentUser.role);
   const cutoffHour = workspace.restaurant.businessDayCutoffHour ?? 5;
   const fmt = (n: number) => formatCurrency(n, workspace.restaurant.taxProfile.currency);
   const activeKdsCount = workspace.kdsTickets.filter((k) => k.status !== "BUMPED").length;
@@ -490,7 +562,11 @@ export function App() {
     ...(caps.canManageExpenses ? [{ key: "expenses" as const, label: "Expenses" }] : []),
     ...(caps.canManageStaff ? [{ key: "staff" as const, label: "Staff & Roles" }] : []),
     ...(caps.canViewReports ? [{ key: "reports" as const, label: "Reports & Bills" }] : []),
-    ...(caps.canManageSettings ? [{ key: "settings" as const, label: "Settings" }] : []),
+    ...(caps.canManageSettings
+      ? [{ key: "settings" as const, label: "Settings" }]
+      : caps.canManageTables
+        ? [{ key: "settings" as const, label: "Tables" }]
+        : []),
   ];
 
   function applyReportPreset(preset: "CURRENT_DAY" | "PREV_DAY" | "LAST_7" | "ALL") {
@@ -531,19 +607,25 @@ export function App() {
       alert("Part of this credit bill has already been paid, so it cannot be voided.");
       return;
     }
-    const reason = window.prompt("Enter mandatory Void/Cancel reason (bill will be retained):");
-    if (!reason || !reason.trim()) return;
+    const reason = askReason("Reason for voiding this bill (the bill is kept as VOIDED):");
+    if (!reason) return;
     updateWorkspace((prev) => ({
       ...prev,
       bills: prev.bills.map((b) =>
         b.id === billId
-          ? { ...b, status: "VOIDED", voidReason: reason.trim(), voidedBy: currentUser.fullName }
+          ? {
+              ...b,
+              status: "VOIDED",
+              voidReason: reason,
+              voidedBy: currentUser.fullName,
+              voidedAt: new Date().toISOString(),
+            }
           : b,
       ),
     }));
   }
 
-  /** Owner only: puts a finalized bill back on the billing screen under the same bill number. */
+  /** Puts a finalized bill back on the billing screen under the same bill number. */
   function handleEditBill(bill: ExtendedBill) {
     if (!caps.canVoidBill || !currentUser || !workspace || !bill.orderItems) return;
     if (workspace.creditSettlements.some((cs) => cs.billId === bill.id)) {
@@ -565,7 +647,10 @@ export function App() {
       alert(`Table ${bill.tableCode} has a running order. Settle it before editing this bill.`);
       return;
     }
-    if (!window.confirm(`Edit bill ${bill.billNumber}? It leaves the sales total until you settle it again.`)) return;
+    const reason = askReason(
+      `Edit bill ${bill.billNumber}? It leaves the sales total until you settle it again. Reason for the change:`,
+    );
+    if (!reason) return;
     updateWorkspace((prev) => ({
       ...prev,
       bills: prev.bills.filter((b) => b.id !== bill.id),
@@ -591,6 +676,8 @@ export function App() {
                 at: new Date().toISOString(),
                 by: currentUser.fullName,
                 previousTotal: bill.calculation.grandTotal,
+                reason,
+                previousItems: describeItems(bill.orderItems ?? []),
               },
             ],
           },
@@ -603,10 +690,7 @@ export function App() {
 
   function handleReprintBill(bill: ExtendedBill) {
     if (!caps.canPrintBill || !workspace) return;
-    setPreviewSlip({
-      title: `Bill ${bill.billNumber}`,
-      pages: [renderBillText(workspace, bill, paperWidth)],
-    });
+    handlePrint({ title: `Bill ${bill.billNumber}`, pages: [billPage(workspace, bill)] });
   }
 
   function handleSuperAdminHardPurge(mode: "SINGLE" | "ALL", billId?: string) {
@@ -617,7 +701,7 @@ export function App() {
       );
       if (typed !== workspace.restaurant.slug) return;
       // Payments received against purged credit bills go too, or reports would still show them
-      updateWorkspace((prev) => ({ ...prev, bills: [], creditSettlements: [] }));
+      updateWorkspace((prev) => ({ ...prev, bills: [], creditSettlements: [], cancelledOrders: [] }));
       return;
     }
     if (billId && window.confirm("PERMANENT HARD PURGE: Delete this bill permanently with no trace?")) {
@@ -662,6 +746,7 @@ export function App() {
               className={`btn btn-sm ${tab === t.key ? "btn-active" : ""}`}
               onClick={() => {
                 setReopenedOrderKey(null);
+                setBillingVisit((n) => n + 1);
                 setTab(t.key);
               }}
             >
@@ -750,9 +835,8 @@ export function App() {
       {tab === "live-orders" && caps.canBill && isUrbanPiperConfigured(workspace.restaurant) && (
         <LiveOrdersView
           workspace={workspace}
-          paperWidth={paperWidth}
           onUpdate={updateWorkspace}
-          onPrintSlip={(title, pages) => setPreviewSlip({ title, pages })}
+          onPrintSlip={(title, pages) => handlePrint({ title, pages })}
         />
       )}
 
@@ -768,16 +852,14 @@ export function App() {
 
       {tab === "billing" && caps.canBill && (
         <BillingView
-          key={reopenedOrderKey ?? "floor"}
+          key={reopenedOrderKey ?? `floor-${billingVisit}`}
           workspace={workspace}
           currentUser={currentUser}
           caps={caps}
           counterCode={counterCode}
-          paperWidth={paperWidth}
-          onPaperWidthChange={setPaperWidth}
           initialOrderKey={reopenedOrderKey}
           onUpdate={updateWorkspace}
-          onPrint={setPreviewSlip}
+          onPrint={handlePrint}
         />
       )}
 
@@ -915,14 +997,29 @@ export function App() {
 
           <div className="panel">
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <h3 style={{ margin: 0 }}>Bill History ({filteredReportBills.length})</h3>
+              <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+                <h3 style={{ margin: 0 }}>Bill History ({shownBills.length})</h3>
+                <select
+                  className="select"
+                  style={{ width: "auto" }}
+                  aria-label="Bill filter"
+                  value={auditFilter}
+                  onChange={(e) => setAuditFilter(e.target.value as AuditFilter)}
+                >
+                  <option value="ALL">All bills</option>
+                  <option value="AUDIT">Audit: voided, edited and cancelled</option>
+                  <option value="VOIDED">Voided bills ({auditCounts.VOIDED})</option>
+                  <option value="EDITED">Edited bills ({auditCounts.EDITED})</option>
+                  <option value="CANCELLED">Cancelled orders, no bill ({auditCounts.CANCELLED})</option>
+                </select>
+              </div>
               {caps.canHardPurge && workspace.bills.length > 0 && reportOutletScope === "CURRENT" && (
                 <button className="btn btn-sm btn-danger" onClick={() => handleSuperAdminHardPurge("ALL")}>
                   Super-Admin Hard Purge All
                 </button>
               )}
             </div>
-            {filteredReportBills.length === 0 ? (
+            {auditFilter === "CANCELLED" ? null : shownBills.length === 0 ? (
               <p style={{ color: "var(--muted)", margin: 0 }}>No bills found in selected date & time window.</p>
             ) : (
               <table>
@@ -939,7 +1036,7 @@ export function App() {
                   </tr>
                 </thead>
                 <tbody>
-                  {filteredReportBills.map((b) => (
+                  {shownBills.map((b) => (
                     <tr key={b.id}>
                       <td>{formatLocalDateTime(b.issuedAt)}</td>
                       <td>
@@ -974,14 +1071,27 @@ export function App() {
                       </td>
                       <td>{isAggregator(b.channel) ? "NA" : fmt(b.calculation.grandTotal)}</td>
                       <td>
-                        {b.status === "VOIDED" ? `VOIDED (${b.voidReason})` : "FINALIZED"}
+                        {b.status === "VOIDED" ? (
+                          <>
+                            <strong style={{ color: "var(--danger)" }}>VOIDED</strong>
+                            <div style={{ fontSize: 11, color: "var(--danger)" }}>
+                              By {b.voidedBy ?? "unknown"}
+                              {b.voidedAt ? ` on ${formatLocalDateTime(b.voidedAt)}` : ""}. Reason: {b.voidReason}
+                            </div>
+                          </>
+                        ) : openEditedBills.includes(b) ? (
+                          "OPEN (not settled again yet)"
+                        ) : (
+                          "FINALIZED"
+                        )}
                         {b.editLog?.map((e) => (
-                          <div key={e.at} style={{ fontSize: 11, color: "var(--warn)" }}>
-                            Edited by {e.by}, was {fmt(e.previousTotal)}
+                          <div key={e.at} style={{ fontSize: 11, color: "var(--warn)", marginTop: 3 }}>
+                            Edited by {e.by} on {formatLocalDateTime(e.at)}, was {fmt(e.previousTotal)}
+                            {e.previousItems ? ` (${e.previousItems})` : ""}. Reason: {e.reason ?? "not recorded"}
                           </div>
                         ))}
                       </td>
-                      <td style={{ display: "flex", gap: 6 }}>
+                      <td style={{ display: openEditedBills.includes(b) ? "none" : "flex", gap: 6 }}>
                         {caps.canPrintBill && b.outletSlug === workspace.restaurant.slug && (
                           <button className="btn btn-sm" onClick={() => handleReprintBill(b)}>
                             Print
@@ -1015,45 +1125,73 @@ export function App() {
               </table>
             )}
           </div>
+
+          {(auditFilter === "CANCELLED" || auditFilter === "AUDIT") && (
+            <div className="panel">
+              <h3 style={{ margin: "0 0 10px" }}>Orders Cancelled Before Billing ({filteredCancelledOrders.length})</h3>
+              {filteredCancelledOrders.length === 0 ? (
+                <p style={{ color: "var(--muted)", margin: 0 }}>No cancelled orders in selected date & time window.</p>
+              ) : (
+                <table>
+                  <thead>
+                    <tr>
+                      <th>Date / Time</th>
+                      <th>Order</th>
+                      <th>Items</th>
+                      <th>Value</th>
+                      <th>Cancelled By</th>
+                      <th>Reason</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredCancelledOrders.map((c) => (
+                      <tr key={c.id}>
+                        <td>{formatLocalDateTime(c.at)}</td>
+                        <td>
+                          {c.tableCode
+                            ? `${c.tableCode}${c.areaName ? ` - ${c.areaName}` : ""}`
+                            : c.channel.replace("_", " ")}
+                          {c.externalOrderId ? ` #${c.externalOrderId}` : ""}
+                        </td>
+                        <td>{c.items}</td>
+                        <td>{isAggregator(c.channel) ? "NA" : fmt(c.total)}</td>
+                        <td>{c.by}</td>
+                        <td>{c.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          )}
         </main>
       )}
 
       {tab === "settings" && caps.canManageSettings && (
-        <SettingsManager workspace={workspace} onUpdate={updateWorkspace} />
+        <SettingsManager
+          key={workspace.restaurant.slug}
+          workspace={workspace}
+          canManageTables={caps.canManageTables}
+          onUpdate={updateWorkspace}
+          onPrint={handlePrint}
+        />
       )}
 
-      {previewSlip && (
-        <div className="modal-backdrop">
-          <div className="panel" style={{ maxWidth: 520, width: "100%", maxHeight: "90vh" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 10 }}>
-              <strong>{previewSlip.title}</strong>
-              <div style={{ display: "flex", gap: 6 }}>
-                <button className="btn btn-sm btn-primary" onClick={() => window.print()}>
-                  Print
-                </button>
-                <button className="btn btn-sm" onClick={() => setPreviewSlip(null)}>
-                  Close
-                </button>
-              </div>
-            </div>
-            {previewSlip.pages.map((page, idx) => (
-              <pre key={idx} className="receipt-pre">
-                {page}
-              </pre>
-            ))}
-            {previewSlip.upiUri && (
-              <div style={{ marginTop: 10, fontSize: 12, color: "var(--primary)", wordBreak: "break-all" }}>
-                <strong>Dynamic UPI Payment URI:</strong> {previewSlip.upiUri}
-              </div>
-            )}
-          </div>
-        </div>
+      {tab === "settings" && !caps.canManageSettings && caps.canManageTables && (
+        <main className="page-wrap">
+          <TablesSettings workspace={workspace} onUpdate={updateWorkspace} />
+        </main>
       )}
 
-      {previewSlip && (
+      <PrintWaitingNotice onPrintInBrowser={(pages) => setBrowserPages(pages)} />
+
+      {browserPages && (
         <div className="print-area">
-          {previewSlip.pages.map((page, idx) => (
-            <pre key={idx}>{page}</pre>
+          {browserPages.map((page, idx) => (
+            // Letter width is 0.6 of the font size, so this makes the slip fill the paper
+            <pre key={idx} style={{ fontSize: `${((page.paper === "58mm" ? 48 : 72) / (page.cols * 0.602)).toFixed(3)}mm` }}>
+              {page.text}
+            </pre>
           ))}
         </div>
       )}

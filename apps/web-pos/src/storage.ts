@@ -8,6 +8,7 @@ import {
 } from "@yam/domain-core";
 import {
   channelOrderKey,
+  DEFAULT_PRINT_SETTINGS,
   tableKey,
   type PlatformState,
   type RestaurantWorkspace,
@@ -113,7 +114,11 @@ export function normalizeWorkspace(rw: RestaurantWorkspace): RestaurantWorkspace
     Array.isArray(rw.stations) && rw.stations.length > 0
       ? rw.stations
       : [{ code: "MAIN", name: "Main Kitchen", sendToKds: true }];
-  const restaurant = { ...rw.restaurant, kdsEnabled: rw.restaurant.kdsEnabled ?? true };
+  const restaurant = {
+    ...rw.restaurant,
+    kdsEnabled: rw.restaurant.kdsEnabled ?? true,
+    printSettings: { ...DEFAULT_PRINT_SETTINGS, ...rw.restaurant.printSettings },
+  };
   let menuItems = rw.menuItems ?? [];
   if (restaurant.countryCode === "IN" && restaurant.indiaGstMode !== "COMPOSITION") {
     restaurant.taxProfile = buildTaxProfileForConfig(restaurant);
@@ -129,6 +134,9 @@ export function normalizeWorkspace(rw: RestaurantWorkspace): RestaurantWorkspace
     stations,
     upiAccounts,
     tableOrders: migrateTableOrders(rw),
+    printers: Array.isArray(rw.printers) ? rw.printers : [],
+    cancelledOrders: Array.isArray(rw.cancelledOrders) ? rw.cancelledOrders : [],
+    rolePermissions: rw.rolePermissions ?? {},
     creditSettlements: Array.isArray(rw.creditSettlements) ? rw.creditSettlements : [],
     expenses: Array.isArray(rw.expenses) ? rw.expenses : [],
     customExpenseCategories: Array.isArray(rw.customExpenseCategories) ? rw.customExpenseCategories : [],

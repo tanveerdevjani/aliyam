@@ -206,8 +206,9 @@ body {
 
 .pos-grid {
   display: grid;
-  grid-template-columns: 1.55fr 1fr;
-  gap: 16px;
+  grid-template-columns: clamp(300px, 26%, 400px) minmax(0, 1fr);
+  grid-template-rows: auto minmax(0, 1fr);
+  gap: 12px;
   padding: 16px;
   height: calc(100vh - 60px);
 }
@@ -215,8 +216,45 @@ body {
 @media (max-width: 960px) {
   .pos-grid {
     grid-template-columns: 1fr;
+    grid-template-rows: none;
     height: auto;
   }
+}
+
+/* Billing: order on the left, menu on the right */
+.order-bar {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 12px;
+}
+
+.order-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+}
+
+.order-panel th,
+.order-panel td {
+  padding: 6px 4px;
+}
+
+.order-panel td .btn-sm {
+  padding: 4px 8px;
+}
+
+/* Slips waiting for a printer */
+.print-waiting {
+  position: fixed;
+  left: 16px;
+  bottom: 16px;
+  z-index: 60;
+  max-width: 420px;
+  box-shadow: var(--shadow-md);
 }
 
 .panel {
@@ -513,7 +551,7 @@ td {
     margin: 0;
     color: #000000;
     font-family: "Courier New", Courier, monospace;
-    font-size: 11px;
+    font-weight: 600;
     line-height: 1.25;
     white-space: pre;
   }

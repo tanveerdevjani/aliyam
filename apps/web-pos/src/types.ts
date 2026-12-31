@@ -8,6 +8,7 @@ import type {
   IndiaGstMode,
   OrderCartItem,
   OrderType,
+  PrintSize,
   StationConfig,
   TaxProfile,
   ThermalPaperWidth,
@@ -85,8 +86,11 @@ export interface PrinterConfig {
   id: string;
   name: string;
   role: "BILLING" | "KOT_STATION";
-  station?: string; // e.g. "MAIN", "TANDOOR", "CAFE_BAR"
+  /** KOT printers only: a station code, or "ALL" */
+  station?: string;
   connectionType: "BROWSER_PRINT" | "LAN_TCP_9100" | "USB_SPOOLER";
+  /** USB_SPOOLER: name of the printer in Windows */
+  windowsPrinterName?: string;
   ipAddress?: string;
   port?: number;
   paperWidth: ThermalPaperWidth;
@@ -175,9 +179,56 @@ export interface ExtendedBill extends FinalizedBill {
   orderItems?: OrderCartItem[];
   billDiscount?: number;
   settledAt?: string;
-  /** Every time an owner reopened this bill after it was finalized */
-  editLog?: Array<{ at: string; by: string; previousTotal: number }>;
+  voidedAt?: string;
+  /** Every time this bill was reopened after printing. Older entries have no reason or items. */
+  editLog?: BillEdit[];
 }
+
+export interface BillEdit {
+  at: string;
+  by: string;
+  previousTotal: number;
+  reason?: string;
+  /** What was on the bill before the change, e.g. "2 x Tea, 1 x Dosa" */
+  previousItems?: string;
+}
+
+/** An order cancelled before any bill was printed. Printed bills are kept as VOIDED bills instead. */
+export interface CancelledOrder {
+  id: string;
+  at: string;
+  by: string;
+  reason: string;
+  channel: string;
+  tableCode?: string;
+  areaName?: string;
+  externalOrderId?: string;
+  items: string;
+  total: number;
+}
+
+export interface PrintSettings {
+  /** Paper used when printing through the browser; direct printers have their own width */
+  paperWidth: ThermalPaperWidth;
+  billSize: PrintSize;
+  kotSize: PrintSize;
+  /** Also print KOTs that go to the kitchen display */
+  printKotWithKds: boolean;
+  /** Leave the time (not the date) off bills made between these hours */
+  hideTimeEnabled: boolean;
+  hideTimeFrom: string;
+  hideTimeTo: string;
+}
+
+export const DEFAULT_PRINT_SETTINGS: PrintSettings = {
+  paperWidth: "80mm",
+  billSize: "NORMAL",
+  kotSize: "NORMAL",
+  printKotWithKds: false,
+  hideTimeEnabled: false,
+  hideTimeFrom: "23:00",
+  hideTimeTo: "07:00",
+};
 
 export interface RestaurantConfig {
   slug: string;
@@ -204,6 +255,7 @@ export interface RestaurantConfig {
   urbanPiper?: UrbanPiperConfig;
   /** false = no kitchen screen, so every KOT is printed automatically */
   kdsEnabled: boolean;
+  printSettings: PrintSettings;
 }
 
 export interface TableOrderState {
@@ -242,11 +294,16 @@ export interface RestaurantWorkspace {
   kdsTickets: KdsTicket[];
   liveOrders?: LiveOnlineOrder[];
   bills: ExtendedBill[];
+  cancelledOrders: CancelledOrder[];
+  /** Superadmin's changes to the standard role permissions */
+  rolePermissions: RolePermissions;
   creditSettlements: CreditSettlement[];
   expenses: DailyExpense[];
   customExpenseCategories: CustomExpenseCategory[];
   vendors: ExpenseVendor[];
+  /** Next KOT number on business day kotDate; numbering restarts at 1 every day */
   kotSeq: number;
+  kotDate?: string;
   billSeq: Record<string, number>;
 }
 
@@ -408,3 +465,33 @@ export const ROLE_MATRIX: Record<UserRole, RoleCapabilities> = {
     canHardPurge: false,
   },
 };
+
+/** What the superadmin can switch on or off per role. Hard purge is never on this list. */
+export const EDITABLE_PERMISSIONS = [
+  { key: "canViewDashboard", label: "Dashboard" },
+  { key: "canBill", label: "Take Orders" },
+  { key: "canPrintBill", label: "Print / Settle Bill" },
+  { key: "canVoidBill", label: "Edit / Void Bill" },
+  { key: "canUseKds", label: "Kitchen Display" },
+  { key: "canManageMenu", label: "Menu" },
+  { key: "canManageTables", label: "Tables" },
+  { key: "canViewReports", label: "Reports" },
+  { key: "canManageExpenses", label: "Expenses" },
+  { key: "canManageCredit", label: "Credit" },
+  { key: "canManageStaff", label: "Staff" },
+  { key: "canManageSettings", label: "Settings" },
+] as const;
+
+export type EditablePermission = (typeof EDITABLE_PERMISSIONS)[number]["key"];
+export type RolePermissions = Partial<Record<UserRole, Partial<Record<EditablePermission, boolean>>>>;
+
+/** Standard permissions of a role plus this restaurant's changes. Superadmin always has everything. */
+export function getCapabilities(workspace: RestaurantWorkspace, role: UserRole): RoleCapabilities {
+  if (role === "SUPER_ADMIN") return ROLE_MATRIX.SUPER_ADMIN;
+  const caps = { ...ROLE_MATRIX[role] };
+  for (const { key } of EDITABLE_PERMISSIONS) {
+    const changed = workspace.rolePermissions[role]?.[key];
+    if (typeof changed === "boolean") caps[key] = changed;
+  }
+  return caps;
+}
