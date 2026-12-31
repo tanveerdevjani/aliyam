@@ -53,6 +53,16 @@ export function formatDailyBillNumber(dateCode: string, sequence: number): strin
 }
 
 /**
+ * Is the local time of day inside [from, to)? Times are "HH:mm" and the window may cross midnight,
+ * e.g. 23:00 to 07:00.
+ */
+export function isTimeOfDayInWindow(isoTimestamp: string, from: string, to: string): boolean {
+  const time = formatLocalDateTime(isoTimestamp).slice(11);
+  if (!time || !from || !to || from === to) return false;
+  return from < to ? time >= from && time < to : time >= from || time < to;
+}
+
+/**
  * Checks if an ISO timestamp falls within a local date+time range [from, to).
  */
 export function isWithinDateTimeRange(
