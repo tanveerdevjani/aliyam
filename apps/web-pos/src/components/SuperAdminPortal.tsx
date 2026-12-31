@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { validateTenantSlug } from "@yam/domain-core";
 import { buildTaxProfileForConfig, hashPassword } from "../storage";
 import type { CloudSyncStatus } from "../cloudSync";
-import { SUPERADMIN_USERNAME, type PlatformState, type RestaurantWorkspace } from "../types";
+import { DEFAULT_PRINT_SETTINGS, SUPERADMIN_USERNAME, type PlatformState, type RestaurantWorkspace } from "../types";
 
 interface SuperAdminPortalProps {
   platform: PlatformState;
@@ -146,6 +146,7 @@ export function SuperAdminPortal({
         receiptFooter: ["Thank you for dining with us!"],
         taxProfile,
         kdsEnabled: false,
+        printSettings: { ...DEFAULT_PRINT_SETTINGS },
         aggregators: {
           SWIGGY: {
             enabled: true,
@@ -212,6 +213,8 @@ export function SuperAdminPortal({
       superAdminPasswordHash,
       kdsTickets: [],
       bills: [],
+      cancelledOrders: [],
+      rolePermissions: {},
       creditSettlements: [],
       expenses: [],
       customExpenseCategories: [],

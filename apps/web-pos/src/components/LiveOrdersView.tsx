@@ -3,21 +3,19 @@ import {
   formatCurrency,
   formatLocalDateTime,
   renderAggregatorParcelSlip,
-  renderKotSlip,
-  type ThermalPaperWidth,
 } from "@yam/domain-core";
+import { hidesTime, kotPage, nextKot } from "../billing";
+import { makePage, type PrintPage } from "../printing";
 import type { KdsTicket, LiveOnlineOrder, RestaurantWorkspace } from "../types";
 
 interface LiveOrdersViewProps {
   workspace: RestaurantWorkspace;
-  paperWidth: ThermalPaperWidth;
   onUpdate: (updater: (prev: RestaurantWorkspace) => RestaurantWorkspace) => void;
-  onPrintSlip: (title: string, pages: string[]) => void;
+  onPrintSlip: (title: string, pages: PrintPage[]) => void;
 }
 
 export function LiveOrdersView({
   workspace,
-  paperWidth,
   onUpdate,
   onPrintSlip,
 }: LiveOrdersViewProps) {
@@ -110,8 +108,8 @@ export function LiveOrdersView({
     }));
   }
 
-  function buildParcelSlipText(order: LiveOnlineOrder, kotNumbers?: number[]): string {
-    return renderAggregatorParcelSlip({
+  function parcelSlipPage(order: LiveOnlineOrder, kotNumbers?: number[]): PrintPage {
+    return makePage(workspace, "BILL", (width) => renderAggregatorParcelSlip({
       restaurantName: workspace.restaurant.name,
       headerLines: workspace.restaurant.receiptHeader,
       fssaiNumber: workspace.restaurant.fssai,
@@ -120,6 +118,7 @@ export function LiveOrdersView({
       externalOrderId: order.externalOrderId,
       kotNumbers,
       receivedAt: order.receivedAt,
+      hideTime: hidesTime(workspace, order.receivedAt),
       customerName: order.customerName,
       customerPhone: order.customerPhone,
       instructions: order.instructions,
@@ -133,8 +132,8 @@ export function LiveOrdersView({
       packagingCharge: order.packagingCharge,
       grandTotal: order.grandTotal,
       currency: workspace.restaurant.taxProfile.currency,
-      width: paperWidth,
-    });
+      width,
+    }));
   }
 
   async function handleAccept(order: LiveOnlineOrder) {
@@ -176,34 +175,32 @@ export function LiveOrdersView({
       stationMap.set(station, list);
     }
 
-    let nextKot = workspace.kotSeq;
+    const kotStart = nextKot(workspace);
+    let nextNumber = kotStart.number;
     const kotNumbers: number[] = [];
     const newKdsTickets: KdsTicket[] = [];
-    const manualKotSlips: string[] = [];
+    const manualKotSlips: PrintPage[] = [];
 
     for (const [station, stationItems] of stationMap.entries()) {
-      const kotNum = nextKot++;
+      const kotNum = nextNumber++;
       kotNumbers.push(kotNum);
       const stationCfg = workspace.stations.find((s) => s.code === station);
       const sendToKds = workspace.restaurant.kdsEnabled && (stationCfg ? stationCfg.sendToKds : true);
 
-      const kotText = renderKotSlip(
-        {
-          kotId: `kot-${kotNum}-${station}`,
-          kotNumber: kotNum,
-          station,
-          orderType: "DELIVERY",
-          channel: order.channel,
-          externalOrderId: order.externalOrderId,
-          createdAt: new Date().toISOString(),
-          items: stationItems.map((it) => ({
-            name: it.name,
-            deltaQty: it.quantity,
-            kitchenNote: it.modifiers?.join(", "),
-          })),
-        },
-        paperWidth,
-      );
+      const kotSlip = kotPage(workspace, {
+        kotId: `kot-${kotNum}-${station}`,
+        kotNumber: kotNum,
+        station,
+        orderType: "DELIVERY",
+        channel: order.channel,
+        externalOrderId: order.externalOrderId,
+        createdAt: new Date().toISOString(),
+        items: stationItems.map((it) => ({
+          name: it.name,
+          deltaQty: it.quantity,
+          kitchenNote: it.modifiers?.join(", "),
+        })),
+      });
 
       if (sendToKds) {
         newKdsTickets.push({
@@ -223,14 +220,14 @@ export function LiveOrdersView({
             done: false,
           })),
         });
-      } else {
-        manualKotSlips.push(kotText);
       }
+      if (!sendToKds || workspace.restaurant.printSettings.printKotWithKds) manualKotSlips.push(kotSlip);
     }
 
     onUpdate((prev) => ({
       ...prev,
-      kotSeq: nextKot,
+      kotSeq: nextNumber,
+      kotDate: kotStart.date,
       kdsTickets: [...newKdsTickets, ...prev.kdsTickets],
       liveOrders: (prev.liveOrders ?? []).map((o) =>
         o.id === order.id ? { ...o, status: "CONFIRMED", kotNumbers } : o,
@@ -238,7 +235,7 @@ export function LiveOrdersView({
     }));
 
     // 3. Print Parcel Bag Slip (+ any manual counter KOT slips)
-    const parcelSlip = buildParcelSlipText(order, kotNumbers);
+    const parcelSlip = parcelSlipPage(order, kotNumbers);
     onPrintSlip(`${order.channel} #${order.externalOrderId} — Parcel Bag Slip`, [parcelSlip, ...manualKotSlips]);
   }
 
@@ -646,7 +643,7 @@ export function LiveOrdersView({
                       onClick={() =>
                         onPrintSlip(
                           `${order.channel} #${order.externalOrderId} — Parcel Bag Slip`,
-                          [buildParcelSlipText(order, order.kotNumbers)],
+                          [parcelSlipPage(order, order.kotNumbers)],
                         )
                       }
                     >
@@ -669,7 +666,7 @@ export function LiveOrdersView({
                       onClick={() =>
                         onPrintSlip(
                           `${order.channel} #${order.externalOrderId} — Parcel Bag Slip`,
-                          [buildParcelSlipText(order, order.kotNumbers)],
+                          [parcelSlipPage(order, order.kotNumbers)],
                         )
                       }
                     >

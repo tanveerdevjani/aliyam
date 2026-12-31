@@ -1,8 +1,10 @@
 import React, { useState } from "react";
-import type { IndiaGstMode, StationConfig, ThermalPaperWidth, UpiAccount } from "@yam/domain-core";
+import type { IndiaGstMode, StationConfig, UpiAccount } from "@yam/domain-core";
 import { buildTaxProfileForConfig, normalizeWorkspace } from "../storage";
+import type { PrintSlip } from "../printing";
+import { PrinterSettings } from "./PrinterSettings";
 import { TablesSettings } from "./TablesSettings";
-import type { AggregatorChannelConfig, PrinterConfig, RestaurantWorkspace, UrbanPiperConfig } from "../types";
+import type { AggregatorChannelConfig, RestaurantWorkspace, UrbanPiperConfig } from "../types";
 
 const UPI_PROVIDERS = [
   "PhonePe",
@@ -17,10 +19,12 @@ const UPI_PROVIDERS = [
 
 interface SettingsManagerProps {
   workspace: RestaurantWorkspace;
+  canManageTables: boolean;
   onUpdate: (updater: (prev: RestaurantWorkspace) => RestaurantWorkspace) => void;
+  onPrint: (slip: PrintSlip) => void;
 }
 
-export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
+export function SettingsManager({ workspace, canManageTables, onUpdate, onPrint }: SettingsManagerProps) {
   const r = workspace.restaurant;
   const [name, setName] = useState(r.name);
   const [city, setCity] = useState(r.city);
@@ -37,13 +41,6 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
   const [zomatoCfg, setZomatoCfg] = useState<AggregatorChannelConfig>(r.aggregators.ZOMATO);
 
   const [newCounterName, setNewCounterName] = useState("");
-  const [prtName, setPrtName] = useState("");
-  const [prtRole, setPrtRole] = useState<"BILLING" | "KOT_STATION">("KOT_STATION");
-  const [prtStation, setPrtStation] = useState("TANDOOR");
-  const [prtConn, setPrtConn] = useState<PrinterConfig["connectionType"]>("LAN_TCP_9100");
-  const [prtIp, setPrtIp] = useState("192.168.1.50");
-  const [prtWidth, setPrtWidth] = useState<ThermalPaperWidth>("80mm");
-  const [prtDrawer, setPrtDrawer] = useState(false);
 
   // Multiple UPI QR Accounts state
   const [upiAlias, setUpiAlias] = useState("");
@@ -117,29 +114,6 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
       ],
     }));
     setNewCounterName("");
-  }
-
-  function addPrinter(e: React.FormEvent) {
-    e.preventDefault();
-    if (!prtName.trim()) return;
-    const p: PrinterConfig = {
-      id: `prt-${Date.now()}`,
-      name: prtName.trim(),
-      role: prtRole,
-      station: prtRole === "KOT_STATION" ? prtStation.trim().toUpperCase() || "MAIN" : undefined,
-      connectionType: prtConn,
-      ipAddress: prtConn === "LAN_TCP_9100" ? prtIp.trim() : undefined,
-      port: prtConn === "LAN_TCP_9100" ? 9100 : undefined,
-      paperWidth: prtWidth,
-      autoCut: true,
-      openCashDrawer: prtDrawer,
-    };
-    onUpdate((prev) => ({ ...prev, printers: [...prev.printers, p] }));
-    setPrtName("");
-  }
-
-  function deletePrinter(id: string) {
-    onUpdate((prev) => ({ ...prev, printers: prev.printers.filter((p) => p.id !== id) }));
   }
 
   function addUpiAccount(e: React.FormEvent) {
@@ -272,7 +246,11 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
           restaurant: { ...parsed.restaurant, slug: workspace.restaurant.slug },
           users: (parsed.users ?? []).filter((u) => u.role !== "SUPER_ADMIN"),
         });
-        onUpdate((prev) => ({ ...restored, superAdminPasswordHash: prev.superAdminPasswordHash }));
+        onUpdate((prev) => ({
+          ...restored,
+          superAdminPasswordHash: prev.superAdminPasswordHash,
+          rolePermissions: prev.rolePermissions,
+        }));
         alert("Backup restored successfully!");
       } catch {
         alert("Could not parse the selected .pospack.json file.");
@@ -373,6 +351,16 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
               <label>Receipt Footer Lines (one per line)</label>
               <textarea className="textarea" rows={2} value={footerText} onChange={(e) => setFooterText(e.target.value)} />
             </div>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <button type="submit" className="btn btn-primary">
+              Save Restaurant Details
+            </button>
+            {savedNotice && (
+              <span style={{ color: "var(--success)", fontSize: 13, fontWeight: 600 }}>
+                Saved! New bills use these details.
+              </span>
+            )}
           </div>
         </div>
 
@@ -558,107 +546,9 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
         )}
       </div>
 
-      {/* Thermal Printer & Cash Drawer Configuration */}
-      <div className="panel" style={{ display: "grid", gap: 12 }}>
-        <h3 style={{ margin: 0 }}>4. Thermal Printer & Cash Drawer Configuration</h3>
-        <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
-          KOTs and bills print through the browser, on the default printer of the device that sends them. The LAN
-          and USB entries below are saved for reference and are not used for printing yet.
-        </p>
+      <PrinterSettings workspace={workspace} onUpdate={onUpdate} onPrint={onPrint} />
 
-        <form onSubmit={addPrinter} className="form-grid" style={{ alignItems: "end" }}>
-          <div className="field">
-            <label>Printer Name</label>
-            <input className="input" placeholder="e.g. Tandoor KOT Printer" value={prtName} onChange={(e) => setPrtName(e.target.value)} />
-          </div>
-          <div className="field">
-            <label>Purpose</label>
-            <select className="select" value={prtRole} onChange={(e) => setPrtRole(e.target.value as "BILLING" | "KOT_STATION")}>
-              <option value="BILLING">Billing Receipt Printer</option>
-              <option value="KOT_STATION">Kitchen Station KOT Printer</option>
-            </select>
-          </div>
-          {prtRole === "KOT_STATION" && (
-            <div className="field">
-              <label>Kitchen Station</label>
-              <input className="input" value={prtStation} onChange={(e) => setPrtStation(e.target.value)} />
-            </div>
-          )}
-          <div className="field">
-            <label>Connection Type</label>
-            <select
-              className="select"
-              value={prtConn}
-              onChange={(e) => setPrtConn(e.target.value as PrinterConfig["connectionType"])}
-            >
-              <option value="LAN_TCP_9100">LAN / Ethernet IP (Port 9100)</option>
-              <option value="USB_SPOOLER">USB / Windows Spooler</option>
-              <option value="BROWSER_PRINT">Browser Print Dialog</option>
-            </select>
-          </div>
-          {prtConn === "LAN_TCP_9100" && (
-            <div className="field">
-              <label>Printer LAN IP</label>
-              <input className="input" value={prtIp} onChange={(e) => setPrtIp(e.target.value)} />
-            </div>
-          )}
-          <div className="field">
-            <label>Paper Width</label>
-            <select className="select" value={prtWidth} onChange={(e) => setPrtWidth(e.target.value as ThermalPaperWidth)}>
-              <option value="80mm">80mm</option>
-              <option value="58mm">58mm</option>
-            </select>
-          </div>
-          <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
-            <input type="checkbox" checked={prtDrawer} onChange={(e) => setPrtDrawer(e.target.checked)} />
-            Kick Cash Drawer (RJ11)
-          </label>
-          <button type="submit" className="btn btn-primary">Add Printer</button>
-        </form>
-
-        <table>
-          <thead>
-            <tr>
-              <th>Printer</th>
-              <th>Role / Station</th>
-              <th>Connection</th>
-              <th>Width</th>
-              <th>Actions</th>
-            </tr>
-          </thead>
-          <tbody>
-            {workspace.printers.map((p) => (
-              <tr key={p.id}>
-                <td><strong>{p.name}</strong></td>
-                <td>{p.role === "BILLING" ? "Billing Counter" : `KOT (${p.station})`}</td>
-                <td>
-                  {p.connectionType}
-                  {p.ipAddress ? ` (${p.ipAddress}:${p.port ?? 9100})` : ""}
-                </td>
-                <td>{p.paperWidth}</td>
-                <td style={{ display: "flex", gap: 6 }}>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() =>
-                      alert(
-                        "Slips print on the printer selected in this device's browser. Send a KOT or reprint a bill to test it.",
-                      )
-                    }
-                  >
-                    Test Print
-                  </button>
-                  <button type="button" className="btn btn-sm btn-danger-outline" onClick={() => deletePrinter(p.id)}>
-                    Delete
-                  </button>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-
-      <TablesSettings workspace={workspace} onUpdate={onUpdate} />
+      {canManageTables && <TablesSettings workspace={workspace} onUpdate={onUpdate} />}
 
       <div className="panel" style={{ display: "grid", gap: 8 }}>
         <h3 style={{ margin: 0 }}>Kitchen Display (KDS)</h3>
@@ -666,9 +556,30 @@ export function SettingsManager({ workspace, onUpdate }: SettingsManagerProps) {
           <input type="checkbox" checked={r.kdsEnabled} onChange={toggleKds} />
           This restaurant has a kitchen display screen
         </label>
+        {r.kdsEnabled && (
+          <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 14, cursor: "pointer" }}>
+            <input
+              type="checkbox"
+              checked={r.printSettings.printKotWithKds}
+              onChange={(e) => {
+                const printKotWithKds = e.target.checked;
+                onUpdate((prev) => ({
+                  ...prev,
+                  restaurant: {
+                    ...prev.restaurant,
+                    printSettings: { ...prev.restaurant.printSettings, printKotWithKds },
+                  },
+                }));
+              }}
+            />
+            Also print every KOT on paper
+          </label>
+        )}
         <p style={{ margin: 0, fontSize: 12, color: "var(--muted)" }}>
           {r.kdsEnabled
-            ? "KOTs appear on the Kitchen KDS screen."
+            ? r.printSettings.printKotWithKds
+              ? "KOTs appear on the Kitchen KDS screen and are printed too."
+              : "KOTs appear on the Kitchen KDS screen."
             : "The Kitchen KDS button is hidden and every KOT is printed as soon as it is sent."}
         </p>
       </div>

@@ -1,30 +1,30 @@
 import React, { useMemo, useState } from "react";
 import {
   buildDeltaKots,
-  buildUpiPaymentUri,
   calculateBill,
   formatCurrency,
   formatDailyBillNumber,
   formatLocalDateTime,
   getAddedTaxes,
   getBillDateCode,
-  renderKotSlip,
   type DeliveryInfo,
   type OrderCartItem,
   type OrderType,
   type PaymentMethod,
   type PaymentTender,
-  type ThermalPaperWidth,
 } from "@yam/domain-core";
-import { renderBillText, tableLabel, type PrintSlip } from "../billing";
+import { askReason, billPage, describeItems, kotPage, nextKot, tableLabel } from "../billing";
+import type { PrintSlip } from "../printing";
 import {
   channelOrderKey,
   isAggregator,
   ORDER_CHANNELS,
   tableKey,
   type AreaConfig,
+  type CancelledOrder,
   type ExtendedBill,
   type KdsTicket,
+  type MenuItemConfig,
   type OrderChannel,
   type RestaurantWorkspace,
   type RoleCapabilities,
@@ -37,8 +37,6 @@ interface BillingViewProps {
   currentUser: UserAccount;
   caps: RoleCapabilities;
   counterCode: string;
-  paperWidth: ThermalPaperWidth;
-  onPaperWidthChange: (width: ThermalPaperWidth) => void;
   /** Order to open straight away (a bill the owner just reopened) */
   initialOrderKey: string | null;
   onUpdate: (updater: (prev: RestaurantWorkspace) => RestaurantWorkspace) => void;
@@ -95,8 +93,6 @@ export function BillingView({
   currentUser,
   caps,
   counterCode,
-  paperWidth,
-  onPaperWidthChange,
   initialOrderKey,
   onUpdate,
   onPrint,
@@ -126,6 +122,11 @@ export function BillingView({
 
   const activeUpi = workspace.upiAccounts.filter((u) => u.active);
   const chosenUpi = activeUpi.find((u) => u.id === upiId) ?? activeUpi[0];
+
+  function priceFor(item: MenuItemConfig, areaId: string | undefined): number {
+    const area = workspace.areas.find((a) => a.id === areaId);
+    return area?.priceListCode === "AC" ? item.prices.AC || item.prices.DEFAULT : item.prices.DEFAULT;
+  }
 
   const calc = useMemo(() => {
     if (!order) return null;
@@ -239,8 +240,7 @@ export function BillingView({
     if (!order || !canEditItems) return;
     const item = workspace.menuItems.find((m) => m.sku === sku);
     if (!item) return;
-    const area = workspace.areas.find((a) => a.id === order.areaId);
-    const price = area?.priceListCode === "AC" ? item.prices.AC || item.prices.DEFAULT : item.prices.DEFAULT;
+    const price = priceFor(item, order.areaId);
     patchOrder((o) => ({
       ...o,
       items: o.items.some((i) => i.sku === sku)
@@ -284,6 +284,63 @@ export function BillingView({
     }));
   }
 
+  /** Moves the running order, or the printed bill waiting for payment, to a free table. */
+  function switchTable(newKey: string) {
+    if (!open || !order || order.channel !== "DINE_IN") return;
+    const area = workspace.areas.find((a) => a.tables.some((t) => tableKey(a.id, t.code) === newKey));
+    const table = area?.tables.find((t) => tableKey(area.id, t.code) === newKey);
+    if (!area || !table) return;
+
+    // A printed bill keeps the prices the customer has already seen
+    const items = order.pendingBill
+      ? order.items
+      : order.items.map((i) => {
+          const menuItem = workspace.menuItems.find((m) => m.sku === i.sku);
+          const wasListPrice = menuItem && i.unitPrice === priceFor(menuItem, order.areaId);
+          return menuItem && wasListPrice ? { ...i, unitPrice: priceFor(menuItem, area.id) } : i;
+        });
+    const pricesChange = items.some((i, idx) => i.unitPrice !== order.items[idx].unitPrice);
+    const oldLabel = tableLabel(order);
+    const moved: TableOrderState = {
+      ...order,
+      tableCode: table.code,
+      areaId: area.id,
+      areaName: area.name,
+      items,
+      pendingBill: order.pendingBill && {
+        ...order.pendingBill,
+        tableCode: table.code,
+        areaName: area.name,
+        orderKey: newKey,
+      },
+    };
+    const newLabel = tableLabel(moved);
+    if (
+      !window.confirm(
+        `Move this order from ${oldLabel} to ${newLabel}?${pricesChange ? ` Prices change to the ${area.name} prices.` : ""}`,
+      )
+    ) {
+      return;
+    }
+    const oldKey = open.key;
+    onUpdate((prev) => {
+      const tableOrders = { ...prev.tableOrders, [newKey]: moved };
+      delete tableOrders[oldKey];
+      return {
+        ...prev,
+        tableOrders,
+        // The kitchen must bring the food to the new table
+        kdsTickets: prev.kdsTickets.map((k) =>
+          k.status !== "BUMPED" && k.orderType === "DINE_IN" && k.tableCode === oldLabel
+            ? { ...k, tableCode: newLabel }
+            : k,
+        ),
+      };
+    });
+    setOpen({ key: newKey, base: moved });
+    setNotice(`Moved from ${oldLabel} to ${newLabel}.`);
+  }
+
   function requireOrderId(): boolean {
     if (aggregator && !order?.externalOrderId?.trim()) {
       alert("Please enter the Swiggy / Zomato order ID first.");
@@ -294,13 +351,14 @@ export function BillingView({
 
   function sendKot() {
     if (!order || !open || !canEditItems || !requireOrderId()) return;
+    const kotStart = nextKot(workspace);
     const orderType: OrderType =
       order.channel === "SWIGGY" || order.channel === "ZOMATO" ? "DELIVERY" : order.channel;
     const kots = buildDeltaKots({
       items: order.items,
       orderType,
       tableCode: tableLabel(order),
-      nextKotNumber: workspace.kotSeq,
+      nextKotNumber: kotStart.number,
     }).map((k) =>
       aggregator ? { ...k, channel: order.channel, externalOrderId: order.externalOrderId?.trim() } : k,
     );
@@ -308,12 +366,20 @@ export function BillingView({
       alert("No new items to send to the kitchen.");
       return;
     }
+    // Taking every item off is a cancellation, so it needs a reason like any other
+    const nothingLeft = order.items.every((i) => i.quantity <= 0);
+    if (nothingLeft && order.pendingBill) {
+      alert("Use Cancel order to void this bill.");
+      return;
+    }
+    const cancelReason = nothingLeft ? askReason("All items were removed, so this order is cancelled. Reason:") : null;
+    if (nothingLeft && !cancelReason) return;
 
     const goesToScreen = (station: string) =>
       restaurant.kdsEnabled &&
       (workspace.stations.find((s) => s.code.toUpperCase() === station.toUpperCase())?.sendToKds ?? true);
     const screenKots = kots.filter((k) => goesToScreen(k.station));
-    const paperKots = kots.filter((k) => !goesToScreen(k.station));
+    const paperKots = kots.filter((k) => restaurant.printSettings.printKotWithKds || !goesToScreen(k.station));
 
     const tickets: KdsTicket[] = screenKots.map((k) => ({
       id: `${k.kotId}-${Date.now()}`,
@@ -337,34 +403,64 @@ export function BillingView({
     const { key, base } = open;
     onUpdate((prev) => {
       const cur = prev.tableOrders[key] ?? base;
+      const tableOrders = { ...prev.tableOrders };
+      if (cancelReason) {
+        delete tableOrders[key];
+      } else {
+        tableOrders[key] = {
+          ...cur,
+          status: "KOT_PRINTED",
+          items: cur.items
+            .filter((i) => i.quantity > 0)
+            .map((i) => ({ ...i, kotPrintedQty: i.quantity })),
+        };
+      }
       return {
         ...prev,
-        kotSeq: prev.kotSeq + kots.length,
+        kotSeq: kotStart.number + kots.length,
+        kotDate: kotStart.date,
         kdsTickets: [...tickets, ...prev.kdsTickets],
-        tableOrders: {
-          ...prev.tableOrders,
-          [key]: {
-            ...cur,
-            status: "KOT_PRINTED",
-            items: cur.items
-              .filter((i) => i.quantity > 0)
-              .map((i) => ({ ...i, kotPrintedQty: i.quantity })),
-          },
-        },
+        tableOrders,
+        cancelledOrders: cancelReason
+          ? [cancelledEntry(order, cancelReason, "kotPrintedQty"), ...prev.cancelledOrders]
+          : prev.cancelledOrders,
       };
     });
 
     setNotice(
-      screenKots.length > 0
-        ? `KOT #${screenKots.map((k) => k.kotNumber).join(", #")} sent to the kitchen display.`
-        : `KOT #${paperKots.map((k) => k.kotNumber).join(", #")} sent to print.`,
+      `KOT #${kots.map((k) => k.kotNumber).join(", #")} sent to ${[
+        screenKots.length > 0 ? "the kitchen display" : "",
+        paperKots.length > 0 ? "the printer" : "",
+      ]
+        .filter(Boolean)
+        .join(" and ")}.`,
     );
     if (paperKots.length > 0) {
       onPrint({
         title: `KOT #${paperKots.map((k) => k.kotNumber).join(", #")}`,
-        pages: paperKots.map((k) => renderKotSlip(k, paperWidth)),
+        pages: paperKots.map((k) => kotPage(workspace, k)),
       });
     }
+    if (cancelReason) {
+      resetPanel();
+      setOpen(null);
+    }
+  }
+
+  function cancelledEntry(o: TableOrderState, reason: string, qty: "quantity" | "kotPrintedQty"): CancelledOrder {
+    const items = o.items.map((i) => ({ name: i.name, quantity: i[qty], unitPrice: i.unitPrice }));
+    return {
+      id: `cancel-${Date.now()}`,
+      at: new Date().toISOString(),
+      by: currentUser.fullName,
+      reason,
+      channel: o.channel,
+      tableCode: o.tableCode,
+      areaName: o.areaName,
+      externalOrderId: o.externalOrderId?.trim() || undefined,
+      items: describeItems(items),
+      total: round2(items.reduce((s, i) => s + i.quantity * i.unitPrice, 0)),
+    };
   }
 
   /** Tenders for the chosen mode, or null after telling the user what is missing. */
@@ -411,10 +507,6 @@ export function BillingView({
       return;
     }
     if (!requireOrderId()) return;
-    if (order.channel === "DELIVERY" && (!order.delivery?.phone.trim() || !order.delivery.address.trim())) {
-      alert("Please enter the delivery phone number and address.");
-      return;
-    }
     if (
       !locked &&
       order.items.some((i) => i.quantity !== i.kotPrintedQty) &&
@@ -455,7 +547,10 @@ export function BillingView({
       entryMode: aggregator ? "MANUAL_OFFLINE" : undefined,
       tableCode: order.tableCode,
       areaName: order.areaName,
-      delivery: order.channel === "DELIVERY" ? order.delivery : undefined,
+      delivery:
+        order.channel === "DELIVERY" && Object.values(order.delivery ?? {}).some((v) => v?.trim())
+          ? order.delivery
+          : undefined,
       status: "FINALIZED",
       issuedAt: pending?.issuedAt ?? now.toISOString(),
       settledAt: unknown ? undefined : now.toISOString(),
@@ -492,22 +587,11 @@ export function BillingView({
       };
     });
 
-    const upiTender = payments.find((p) => p.method === "UPI");
-    const vpa = upiTender?.upiId || restaurant.upiVpa;
     onPrint({
       title: aggregator
         ? `${order.channel} order ${bill.externalOrderId}`
         : `Bill ${bill.billNumber}${unknown ? " (payment pending)" : ""}`,
-      pages: [renderBillText(workspace, bill, paperWidth)],
-      upiUri:
-        upiTender && vpa
-          ? buildUpiPaymentUri({
-              vpa,
-              payeeName: restaurant.name,
-              amount: upiTender.amount,
-              billNumber: bill.billNumber,
-            })
-          : undefined,
+      pages: [billPage(workspace, bill)],
     });
     resetPanel();
     setOpen(null);
@@ -515,6 +599,8 @@ export function BillingView({
 
   function unlockPrintedBill() {
     if (!caps.canVoidBill || !order?.pendingBill) return;
+    const reason = askReason(`Bill ${order.pendingBill.billNumber} was already given to the customer. Reason for changing it:`);
+    if (!reason) return;
     patchOrder((o) =>
       o.pendingBill
         ? {
@@ -528,6 +614,8 @@ export function BillingView({
                   at: new Date().toISOString(),
                   by: currentUser.fullName,
                   previousTotal: o.pendingBill.calculation.grandTotal,
+                  reason,
+                  previousItems: describeItems(o.items),
                 },
               ],
             },
@@ -543,13 +631,12 @@ export function BillingView({
   function cancelOrder() {
     if (!order || !open || !canCancelOrder) return;
     const pending = order.pendingBill;
-    let reason = "";
-    if (pending) {
-      reason = window.prompt(`Bill ${pending.billNumber} will be kept as VOIDED. Reason:`)?.trim() ?? "";
-      if (!reason) return;
-    } else if (!window.confirm("Cancel this order and remove all its items?")) {
-      return;
-    }
+    const reason = askReason(
+      pending
+        ? `Bill ${pending.billNumber} will be kept as VOIDED. Reason:`
+        : "Cancel this order and remove all its items? Reason:",
+    );
+    if (!reason) return;
     const key = open.key;
     onUpdate((prev) => {
       const tableOrders = { ...prev.tableOrders };
@@ -558,8 +645,20 @@ export function BillingView({
         ...prev,
         tableOrders,
         bills: pending
-          ? [{ ...pending, status: "VOIDED", voidReason: reason, voidedBy: currentUser.fullName }, ...prev.bills]
+          ? [
+              {
+                ...pending,
+                status: "VOIDED",
+                voidReason: reason,
+                voidedBy: currentUser.fullName,
+                voidedAt: new Date().toISOString(),
+              },
+              ...prev.bills,
+            ]
           : prev.bills,
+        cancelledOrders: pending
+          ? prev.cancelledOrders
+          : [cancelledEntry(order, reason, "quantity"), ...prev.cancelledOrders],
       };
     });
     resetPanel();
@@ -685,86 +784,37 @@ export function BillingView({
 
   return (
     <main className="pos-grid">
-      <section className="panel">
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-          <button type="button" className="btn" onClick={goBack}>
-            ← Back to tables
-          </button>
-          <strong style={{ fontSize: 17 }}>{title}</strong>
-          <input
-            className="input"
-            style={{ flex: 1, minWidth: 180 }}
-            placeholder="Search item or shortcode, then Enter"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" && visibleItems.length > 0) {
-                addItem(visibleItems[0].sku);
-                setSearch("");
-              }
-            }}
-          />
+      <div className="panel order-bar">
+        <button type="button" className="btn" onClick={goBack}>
+          ← Back to tables
+        </button>
+        <strong style={{ fontSize: 17 }}>{title}</strong>
+        {order.channel === "DINE_IN" && isInUse(order) && (
           <select
             className="select"
             style={{ width: "auto" }}
-            aria-label="Paper width"
-            value={paperWidth}
-            onChange={(e) => onPaperWidthChange(e.target.value as ThermalPaperWidth)}
+            aria-label="Switch table"
+            value=""
+            onChange={(e) => switchTable(e.target.value)}
           >
-            <option value="80mm">80mm</option>
-            <option value="58mm">58mm</option>
+            <option value="">Switch table...</option>
+            {workspace.areas.map((area) => {
+              const free = area.tables.filter((t) => !isInUse(workspace.tableOrders[tableKey(area.id, t.code)]));
+              return free.length === 0 ? null : (
+                <optgroup key={area.id} label={area.name}>
+                  {free.map((t) => (
+                    <option key={t.code} value={tableKey(area.id, t.code)}>
+                      {t.code} ({t.capacity} seats)
+                    </option>
+                  ))}
+                </optgroup>
+              );
+            })}
           </select>
-        </div>
-
-        <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
-          {[{ id: "ALL", name: "All" }, ...workspace.categories].map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              className={`btn btn-sm ${category === c.id ? "btn-active" : ""}`}
-              onClick={() => setCategory(c.id)}
-            >
-              {c.name}
-            </button>
-          ))}
-        </div>
-
-        {workspace.menuItems.length === 0 && (
-          <p style={{ color: "var(--muted)" }}>No menu items yet. The owner can add them in Menu &amp; Prices.</p>
         )}
-        <div className="menu-grid">
-          {visibleItems.map((item) => (
-            <button
-              key={item.sku}
-              type="button"
-              className="item-card"
-              disabled={!canEditItems}
-              onClick={() => addItem(item.sku)}
-            >
-              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
-                <span className={`badge ${item.dietaryTag === "NON_VEG" ? "badge-nonveg" : "badge-veg"}`}>
-                  {item.dietaryTag}
-                </span>
-                <span style={{ color: "var(--muted)", fontSize: 11 }}>
-                  {item.shortCode ? `#${item.shortCode}` : ""}
-                </span>
-              </div>
-              <div style={{ fontWeight: 600, fontSize: 14 }}>{item.name}</div>
-              {!aggregator && (
-                <div style={{ color: "var(--primary)", marginTop: 6, fontWeight: 700 }}>
-                  {fmt(
-                    workspace.areas.find((a) => a.id === order.areaId)?.priceListCode === "AC"
-                      ? item.prices.AC || item.prices.DEFAULT
-                      : item.prices.DEFAULT,
-                  )}
-                </div>
-              )}
-            </button>
-          ))}
-        </div>
-      </section>
+      </div>
 
-      <section className="panel" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+      <section className="panel order-panel">
         {notice && <div className="notice-ok">{notice}</div>}
 
         {locked && order.pendingBill && (
@@ -811,7 +861,7 @@ export function BillingView({
               />
             </div>
             <div className="field">
-              <label>Phone *</label>
+              <label>Phone</label>
               <input
                 className="input"
                 type="tel"
@@ -821,7 +871,7 @@ export function BillingView({
               />
             </div>
             <div className="field" style={{ gridColumn: "1 / -1" }}>
-              <label>Address *</label>
+              <label>Address</label>
               <textarea
                 className="textarea"
                 rows={2}
@@ -1046,6 +1096,67 @@ export function BillingView({
               Cancel order
             </button>
           )}
+        </div>
+      </section>
+
+      <section className="panel">
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+          <input
+            className="input"
+            style={{ flex: 1, minWidth: 180 }}
+            placeholder="Search item or shortcode, then Enter"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && visibleItems.length > 0) {
+                addItem(visibleItems[0].sku);
+                setSearch("");
+              }
+            }}
+          />
+        </div>
+
+        <div style={{ display: "flex", gap: 6, marginTop: 10, flexWrap: "wrap" }}>
+          {[{ id: "ALL", name: "All" }, ...workspace.categories].map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              className={`btn btn-sm ${category === c.id ? "btn-active" : ""}`}
+              onClick={() => setCategory(c.id)}
+            >
+              {c.name}
+            </button>
+          ))}
+        </div>
+
+        {workspace.menuItems.length === 0 && (
+          <p style={{ color: "var(--muted)" }}>No menu items yet. The owner can add them in Menu &amp; Prices.</p>
+        )}
+        <div className="menu-grid">
+          {visibleItems.map((item) => (
+            <button
+              key={item.sku}
+              type="button"
+              className="item-card"
+              disabled={!canEditItems}
+              onClick={() => addItem(item.sku)}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 4 }}>
+                <span className={`badge ${item.dietaryTag === "NON_VEG" ? "badge-nonveg" : "badge-veg"}`}>
+                  {item.dietaryTag}
+                </span>
+                <span style={{ color: "var(--muted)", fontSize: 11 }}>
+                  {item.shortCode ? `#${item.shortCode}` : ""}
+                </span>
+              </div>
+              <div style={{ fontWeight: 600, fontSize: 14 }}>{item.name}</div>
+              {!aggregator && (
+                <div style={{ color: "var(--primary)", marginTop: 6, fontWeight: 700 }}>
+                  {fmt(priceFor(item, order.areaId))}
+                </div>
+              )}
+            </button>
+          ))}
         </div>
       </section>
     </main>

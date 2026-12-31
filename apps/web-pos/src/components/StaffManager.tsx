@@ -1,6 +1,16 @@
 import React, { useState } from "react";
 import { hashPassword } from "../storage";
-import { ASSIGNABLE_ROLES, ROLE_MATRIX, SUPERADMIN_USERNAME, type RestaurantWorkspace, type UserAccount, type UserRole } from "../types";
+import {
+  ASSIGNABLE_ROLES,
+  EDITABLE_PERMISSIONS,
+  getCapabilities,
+  ROLE_MATRIX,
+  SUPERADMIN_USERNAME,
+  type EditablePermission,
+  type RestaurantWorkspace,
+  type UserAccount,
+  type UserRole,
+} from "../types";
 
 interface StaffManagerProps {
   workspace: RestaurantWorkspace;
@@ -16,6 +26,19 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
   const [role, setRole] = useState<UserRole>("CAPTAIN");
   const [error, setError] = useState<string | null>(null);
   const staff = workspace.users.filter((u) => u.role !== "SUPER_ADMIN");
+  const isSuperAdmin = currentUser.role === "SUPER_ADMIN";
+  // Staff who were given this page must not be able to make themselves an owner
+  const mayManageOwners = isSuperAdmin || currentUser.role === "OWNER";
+  const matrixRoles: UserRole[] = staff.some((u) => u.role === "CASHIER") ? [...ASSIGNABLE_ROLES, "CASHIER"] : ASSIGNABLE_ROLES;
+
+  function setPermission(target: UserRole, key: EditablePermission, allowed: boolean) {
+    if (!isSuperAdmin) return;
+    onUpdate((prev) => {
+      const changes = { ...prev.rolePermissions[target], [key]: allowed };
+      if (ROLE_MATRIX[target][key] === allowed) delete changes[key];
+      return { ...prev, rolePermissions: { ...prev.rolePermissions, [target]: changes } };
+    });
+  }
 
   async function handleAddUser(e: React.FormEvent) {
     e.preventDefault();
@@ -90,7 +113,7 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
             <div className="field">
               <label>Role *</label>
               <select className="select" value={role} onChange={(e) => setRole(e.target.value as UserRole)}>
-                {ASSIGNABLE_ROLES.map((key) => (
+                {ASSIGNABLE_ROLES.filter((key) => key !== "OWNER" || mayManageOwners).map((key) => (
                   <option key={key} value={key}>
                     {ROLE_MATRIX[key].label}
                   </option>
@@ -126,7 +149,7 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
                 <td><span className="badge badge-role">{ROLE_MATRIX[u.role].label}</span></td>
                 <td>{u.active ? "Active" : "Disabled"}</td>
                 <td>
-                  {u.id !== currentUser.id && (
+                  {u.id !== currentUser.id && (u.role !== "OWNER" || mayManageOwners) && (
                     <button className="btn btn-sm btn-danger-outline" onClick={() => deleteUser(u.id)}>
                       Delete
                     </button>
@@ -139,37 +162,50 @@ export function StaffManager({ workspace, currentUser, onUpdate }: StaffManagerP
       </div>
 
       <div className="panel">
-        <h3 style={{ margin: "0 0 10px" }}>Role Permissions Matrix</h3>
-        <table>
-          <thead>
-            <tr>
-              <th>Role</th>
-              <th>Take Orders</th>
-              <th>Print / Settle Bill</th>
-              <th>Menu</th>
-              <th>Tables</th>
-              <th>Reports</th>
-              <th>Edit / Void Bill</th>
-              <th>Staff</th>
-              <th>Settings</th>
-            </tr>
-          </thead>
-          <tbody>
-            {ASSIGNABLE_ROLES.map((key) => ({ key, caps: ROLE_MATRIX[key] })).map(({ key, caps }) => (
-              <tr key={key}>
-                <td><strong>{caps.label}</strong></td>
-                <td>{caps.canBill ? "Yes" : "—"}</td>
-                <td>{caps.canPrintBill ? "Yes" : "—"}</td>
-                <td>{caps.canManageMenu ? "Yes" : "—"}</td>
-                <td>{caps.canManageTables ? "Yes" : "—"}</td>
-                <td>{caps.canViewReports ? "Yes" : "—"}</td>
-                <td>{caps.canVoidBill ? "Yes" : "—"}</td>
-                <td>{caps.canManageStaff ? "Yes" : "—"}</td>
-                <td>{caps.canManageSettings ? "Yes" : "—"}</td>
+        <h3 style={{ margin: "0 0 6px" }}>Role Permissions Matrix</h3>
+        <p style={{ margin: "0 0 10px", fontSize: 12, color: "var(--muted)" }}>
+          {isSuperAdmin
+            ? "Tick or untick to change what a role can do in this restaurant. It is saved at once. Editing or voiding a bill always asks for a reason."
+            : "Editing or voiding a bill always asks for a reason."}
+        </p>
+        <div style={{ overflowX: "auto" }}>
+          <table>
+            <thead>
+              <tr>
+                <th>Role</th>
+                {EDITABLE_PERMISSIONS.map((p) => (
+                  <th key={p.key}>{p.label}</th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {matrixRoles.map((key) => {
+                const caps = getCapabilities(workspace, key);
+                return (
+                  <tr key={key}>
+                    <td><strong>{caps.label}</strong></td>
+                    {EDITABLE_PERMISSIONS.map((p) => (
+                      <td key={p.key}>
+                        {isSuperAdmin ? (
+                          <input
+                            type="checkbox"
+                            aria-label={`${caps.label}: ${p.label}`}
+                            checked={caps[p.key]}
+                            onChange={(e) => setPermission(key, p.key, e.target.checked)}
+                          />
+                        ) : caps[p.key] ? (
+                          "Yes"
+                        ) : (
+                          "—"
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
       </div>
     </div>
   );
