@@ -1,11 +1,13 @@
-import React from "react";
+import React, { useState } from "react";
 import { cancelWaitingSlips, takeUnsentPages, usePrintStatus, type PrintPage } from "../printing";
 
 /** Only shows when slips cannot reach a printer. They print by themselves once it is back. */
 export function PrintWaitingNotice({ onPrintInBrowser }: { onPrintInBrowser: (pages: PrintPage[]) => void }) {
   const { helper, waiting } = usePrintStatus();
+  const [dismissedKey, setDismissedKey] = useState<string | null>(null);
   const stuck = waiting.filter((w) => w.problem);
-  if (stuck.length === 0) return null;
+  const stuckKey = stuck.map((w) => w.id).join(",");
+  if (stuck.length === 0 || dismissedKey === stuckKey) return null;
   const first = stuck[0];
   return (
     <div className="notice-warn print-waiting" role="status">
@@ -16,7 +18,7 @@ export function PrintWaitingNotice({ onPrintInBrowser }: { onPrintInBrowser: (pa
         {first.printer ? `${first.printer}: ` : ""}
         {first.problem}. {waiting.length > 1 ? "They print" : "It prints"} automatically once this is fixed.
       </div>
-      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+      <div style={{ display: "flex", gap: 6, marginTop: 6, flexWrap: "wrap" }}>
         {helper === "MISSING" && (
           <button type="button" className="btn btn-sm" onClick={() => onPrintInBrowser(takeUnsentPages())}>
             Print through browser
@@ -30,6 +32,9 @@ export function PrintWaitingNotice({ onPrintInBrowser }: { onPrintInBrowser: (pa
           }}
         >
           Clear waiting slips
+        </button>
+        <button type="button" className="btn btn-sm" onClick={() => setDismissedKey(stuckKey)}>
+          Close
         </button>
       </div>
     </div>
